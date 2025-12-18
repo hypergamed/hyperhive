@@ -287,18 +287,40 @@ export class Drone extends EventEmitter {
     const contentBlocks = msg.message?.content;
     if (!contentBlocks) return;
 
-    // Set message ID from SDK uuid
-    if (msg.uuid && !ctx.getCurrentMessageId()) {
+    // Check if this is a new message (different UUID from current)
+    const currentId = ctx.getCurrentMessageId();
+    const isNewMessage = msg.uuid && currentId && msg.uuid !== currentId;
+
+    // If new message, emit the previous one and reset tracking
+    if (isNewMessage && msg.uuid) {
+      const previousContent = ctx.getCurrentMessageContent();
+      if (previousContent && currentId) {
+        const previousMessage: AssistantMessage = {
+          id: currentId,
+          role: "assistant",
+          content: previousContent,
+          timestamp: new Date(),
+        };
+        this._messages.push(previousMessage);
+        this.emit("message", previousMessage);
+      }
+      // Reset for new message
+      ctx.setCurrentMessageContent("");
       ctx.setCurrentMessageId(msg.uuid);
-    } else if (!ctx.getCurrentMessageId()) {
+    } else if (msg.uuid && !currentId) {
+      // First message - set ID
+      ctx.setCurrentMessageId(msg.uuid);
+    } else if (!currentId) {
+      // No UUID available - generate one
       ctx.setCurrentMessageId(generateId("msg"));
     }
 
     // Process content blocks
     for (const block of contentBlocks) {
       if (block.type === "text" && typeof block.text === "string") {
-        // Text content
-        const newContent = block.text.slice(ctx.getCurrentMessageContent().length);
+        // Text content - calculate new content to emit
+        const currentContent = ctx.getCurrentMessageContent();
+        const newContent = block.text.slice(currentContent.length);
         if (newContent) {
           this.emit("message:partial", newContent);
           ctx.setCurrentMessageContent(block.text);
@@ -342,8 +364,28 @@ export class Drone extends EventEmitter {
     const delta = msg.event?.delta;
     if (!delta) return;
 
-    // Set message ID from SDK uuid
-    if (msg.uuid && !ctx.getCurrentMessageId()) {
+    // Check if this is a new message (different UUID from current)
+    const currentId = ctx.getCurrentMessageId();
+    const isNewMessage = msg.uuid && currentId && msg.uuid !== currentId;
+
+    // If new message, emit the previous one and reset tracking
+    if (isNewMessage && msg.uuid) {
+      const previousContent = ctx.getCurrentMessageContent();
+      if (previousContent && currentId) {
+        const previousMessage: AssistantMessage = {
+          id: currentId,
+          role: "assistant",
+          content: previousContent,
+          timestamp: new Date(),
+        };
+        this._messages.push(previousMessage);
+        this.emit("message", previousMessage);
+      }
+      // Reset for new message
+      ctx.setCurrentMessageContent("");
+      ctx.setCurrentMessageId(msg.uuid);
+    } else if (msg.uuid && !currentId) {
+      // First message - set ID
       ctx.setCurrentMessageId(msg.uuid);
     }
 
