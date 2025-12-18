@@ -36,3 +36,10 @@ pnpm-debug.log*
 
 # Turborepo
 .turbo
+
+#CLAUDE CODE
+!.claude
+!CLAUDE.md
+
+# Examples - local playground files
+examples/*.local.ts
