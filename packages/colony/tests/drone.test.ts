@@ -1,7 +1,30 @@
-import { describe, it, expect, vi } from "vitest";
-import { Drone } from "../src/drone.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { Drone } from "../src/drone";
+import {
+  setGlobalSdkQuery,
+  createMockSdkQuery,
+} from "../src/sdk-adapters/claude-agent-sdk-adapter";
 
 describe("Drone", () => {
+  beforeEach(() => {
+    // Set up a mock SDK query by default
+    setGlobalSdkQuery(
+      createMockSdkQuery([
+        { type: "system", subtype: "init", session_id: "test-session-123" },
+        {
+          type: "assistant",
+          uuid: "msg-1",
+          message: { content: [{ type: "text", text: "Hello! I received your message." }] },
+        },
+      ])
+    );
+  });
+
+  afterEach(() => {
+    // Clean up the global SDK query
+    setGlobalSdkQuery(undefined);
+  });
+
   it("should create instance with config", () => {
     const drone = new Drone("test-id", { cwd: "/test" });
 
@@ -12,12 +35,12 @@ describe("Drone", () => {
 
   it("should use default model when not provided", () => {
     const drone = new Drone("test-id", { cwd: "/test" });
-    expect(drone.model).toBe("balanced");
+    expect(drone.model).toBe("sonnet");
   });
 
   it("should use custom model when provided", () => {
-    const drone = new Drone("test-id", { cwd: "/test", model: "powerful" });
-    expect(drone.model).toBe("powerful");
+    const drone = new Drone("test-id", { cwd: "/test", model: "opus" });
+    expect(drone.model).toBe("opus");
   });
 
   it("should store metadata", () => {
@@ -47,6 +70,110 @@ describe("Drone", () => {
     expect(completeHandler).toHaveBeenCalledOnce();
   });
 
+  it("should capture session ID from SDK", async () => {
+    const drone = new Drone("test-id", { cwd: "/test" });
+
+    await drone.buzz("Hello");
+
+    expect(drone.sessionId).toBe("test-session-123");
+  });
+
+  it("should emit message:partial for streaming content", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery([
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "stream_event",
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello" } },
+        },
+        {
+          type: "stream_event",
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: " world" } },
+        },
+        {
+          type: "stream_event",
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "!" } },
+        },
+      ])
+    );
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const partialHandler = vi.fn();
+
+    drone.on("message:partial", partialHandler);
+
+    await drone.buzz("Hello");
+
+    // Should emit the incremental chunks
+    expect(partialHandler).toHaveBeenCalledWith("Hello");
+    expect(partialHandler).toHaveBeenCalledWith(" world");
+    expect(partialHandler).toHaveBeenCalledWith("!");
+  });
+
+  it("should emit tool events", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery([
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "assistant",
+          uuid: "msg-1",
+          message: {
+            content: [
+              {
+                type: "tool_use",
+                id: "tool-1",
+                name: "Read",
+                input: { file_path: "/test/file.ts" },
+              },
+            ],
+          },
+        },
+        {
+          type: "user",
+          message: {
+            content: [{ type: "tool_result", id: "tool-1", text: "file contents" }],
+          },
+        },
+        {
+          type: "assistant",
+          uuid: "msg-2",
+          message: { content: [{ type: "text", text: "I read the file." }] },
+        },
+      ])
+    );
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const toolStartHandler = vi.fn();
+    const toolEndHandler = vi.fn();
+
+    drone.on("tool:start", toolStartHandler);
+    drone.on("tool:end", toolEndHandler);
+
+    await drone.buzz("Read the file");
+
+    expect(toolStartHandler).toHaveBeenCalledOnce();
+    expect(toolStartHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "tool-1",
+        tool: "Read",
+        input: { file_path: "/test/file.ts" },
+      })
+    );
+
+    expect(toolEndHandler).toHaveBeenCalledOnce();
+    expect(toolEndHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "tool-1",
+        tool: "Read",
+        result: "file contents",
+        isError: false,
+      })
+    );
+  });
+
   it("should throw error when buzzing while not idle", async () => {
     const drone = new Drone("test-id", { cwd: "/test" });
 
@@ -58,6 +185,31 @@ describe("Drone", () => {
     await expect(drone.buzz("Second")).rejects.toThrow("Cannot buzz while Drone is thinking");
   });
 
+  it("should emit error event on SDK error", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery([
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "result",
+          is_error: true,
+          errors: ["Rate limit exceeded"],
+        },
+      ])
+    );
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const errorHandler = vi.fn();
+
+    drone.on("error", errorHandler);
+
+    await drone.buzz("Hello");
+
+    expect(errorHandler).toHaveBeenCalledOnce();
+    expect(errorHandler).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Rate limit exceeded" })
+    );
+  });
+
   it("should get messages", async () => {
     const drone = new Drone("test-id", { cwd: "/test" });
 
@@ -65,17 +217,28 @@ describe("Drone", () => {
 
     const messages = drone.getMessages();
     expect(messages).toHaveLength(1);
-    expect(messages[0]?.content).toContain("Hello");
+    expect(messages[0]?.content).toBe("Hello! I received your message.");
   });
 
   it("should get last message", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery((prompt) => [
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "assistant",
+          uuid: `msg-${String(Date.now())}`,
+          message: { content: [{ type: "text", text: `Response to: ${prompt}` }] },
+        },
+      ])
+    );
+
     const drone = new Drone("test-id", { cwd: "/test" });
 
     await drone.buzz("First");
     await drone.buzz("Second");
 
     const lastMessage = drone.getLastMessage();
-    expect(lastMessage?.content).toContain("Second");
+    expect(lastMessage?.content).toBe("Response to: Second");
   });
 
   it("should clear messages", async () => {
@@ -89,6 +252,17 @@ describe("Drone", () => {
   });
 
   it("should support message pagination", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery((prompt) => [
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "assistant",
+          uuid: `msg-${String(Date.now())}`,
+          message: { content: [{ type: "text", text: prompt }] },
+        },
+      ])
+    );
+
     const drone = new Drone("test-id", { cwd: "/test" });
 
     await drone.buzz("First");
@@ -105,22 +279,61 @@ describe("Drone", () => {
     expect(both).toHaveLength(1);
   });
 
-  it("should retire and remove listeners", async () => {
+  it("should retire and remove listeners", () => {
     const drone = new Drone("test-id", { cwd: "/test" });
     const handler = vi.fn();
 
     drone.on("message", handler);
-    await drone.retire();
+    drone.retire();
 
     // After retire, listeners should be removed
     expect(drone.listenerCount("message")).toBe(0);
   });
 
-  it("should interrupt operation", async () => {
+  it("should interrupt operation", () => {
     const drone = new Drone("test-id", { cwd: "/test" });
 
     // Interrupt while idle should be no-op
-    await drone.interrupt();
+    drone.interrupt();
     expect(drone.status).toBe("idle");
+  });
+
+  it("should use colony defaults", () => {
+    const drone = new Drone(
+      "test-id",
+      { cwd: "/test" },
+      { model: "haiku", permissionMode: "acceptEdits" }
+    );
+
+    expect(drone.model).toBe("haiku");
+  });
+
+  it("should override colony defaults with drone config", () => {
+    const drone = new Drone("test-id", { cwd: "/test", model: "opus" }, { model: "haiku" });
+
+    expect(drone.model).toBe("opus");
+  });
+
+  it("should report complete event with usage info", async () => {
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const completeHandler = vi.fn();
+
+    drone.on("complete", completeHandler);
+
+    await drone.buzz("Hello");
+
+    expect(completeHandler).toHaveBeenCalledOnce();
+    const completeEvent = completeHandler.mock.calls[0]?.[0] as {
+      success: boolean;
+      usage: { inputTokens: number; outputTokens: number; costUsd: number };
+      durationMs: number;
+      timestamp: Date;
+    };
+    expect(completeEvent.success).toBe(true);
+    expect(typeof completeEvent.usage.inputTokens).toBe("number");
+    expect(typeof completeEvent.usage.outputTokens).toBe("number");
+    expect(typeof completeEvent.usage.costUsd).toBe("number");
+    expect(typeof completeEvent.durationMs).toBe("number");
+    expect(completeEvent.timestamp).toBeInstanceOf(Date);
   });
 });

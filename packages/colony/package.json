@@ -1,6 +1,6 @@
 {
   "name": "@hyperhive/colony",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Hyperhive Colony - LLM Agent SDK wrapper library",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -55,6 +55,9 @@
     "lint:fix": "eslint src tests --fix",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.1.72"
   },
   "devDependencies": {
     "@hyperhive/config-eslint": "workspace:*",

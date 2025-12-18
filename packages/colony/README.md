@@ -1,11 +1,11 @@
 # @hyperhive/colony
 
-Core library for Hyperhive - an LLM Agent SDK wrapper.
+A TypeScript library wrapping the Claude Agent SDK with a clean, event-driven API.
 
 ## Nomenclature
 
 - **AIColony**: The central controller that manages all LLM sessions
-- **Drone**: An autonomous agent - the active LLM session (e.g., `claudeDrone`, `gptDrone`)
+- **Drone**: An autonomous agent - an active LLM session
 - **buzz()**: Method to send prompts to the LLM
 
 ## Installation
@@ -18,87 +18,249 @@ pnpm add @hyperhive/colony
 yarn add @hyperhive/colony
 ```
 
+**Note:** This library requires `@anthropic-ai/claude-agent-sdk` as a peer dependency. Authentication is handled via the `ANTHROPIC_API_KEY` environment variable.
+
 ## Usage
 
 ```typescript
 import { AIColony } from "@hyperhive/colony";
 
-// Create the central controller
+// Create the central controller with defaults
 const colony = new AIColony({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-  provider: "claude", // or "openai"
+  defaults: {
+    model: "sonnet",
+    tools: ["Read", "Edit", "Bash", "Glob", "Grep"],
+    permissionMode: "acceptEdits",
+  },
 });
 
 // Hatch a Drone (create LLM session)
-const claudeDrone = await colony.hatch({
+const drone = await colony.hatch({
   cwd: "/path/to/project",
-  model: "balanced",
+  metadata: { userId: "user-123" },
 });
 
 // Listen to events
-claudeDrone.on("message", (msg) => {
-  console.log("AI:", msg.content);
+drone.on("message", (msg) => {
+  console.log("Claude:", msg.content);
 });
 
-claudeDrone.on("tool:start", ({ tool }) => {
+drone.on("message:partial", (chunk) => {
+  process.stdout.write(chunk);
+});
+
+drone.on("tool:start", ({ tool }) => {
   console.log(`Running ${tool}...`);
 });
 
-claudeDrone.on("complete", ({ usage }) => {
+drone.on("tool:end", ({ tool, durationMs }) => {
+  console.log(`${tool} completed in ${durationMs}ms`);
+});
+
+drone.on("complete", ({ usage }) => {
   console.log(`Cost: $${usage.costUsd.toFixed(4)}`);
 });
 
+drone.on("error", (err) => {
+  console.error("Error:", err.message);
+});
+
 // Send a prompt with buzz()
-await claudeDrone.buzz("Fix the authentication bug in auth.ts");
+await drone.buzz("Fix the authentication bug in auth.ts");
 
 // Get conversation history
-const messages = claudeDrone.getMessages();
+const messages = drone.getMessages();
+
+// Resume a previous session
+const resumed = await colony.recall(drone.sessionId!, {
+  cwd: "/path/to/project",
+});
 
 // Clean up
-await colony.retire(claudeDrone.id);
+colony.retire(drone.id);
 ```
 
 ## Configuration
 
 ### AIColony Options
 
-| Option     | Type                   | Default          | Description           |
-| ---------- | ---------------------- | ---------------- | --------------------- |
-| `apiKey`   | `string`               | (required)       | Your API key          |
-| `provider` | `"claude" \| "openai"` | `"claude"`       | LLM provider          |
-| `baseUrl`  | `string`               | Provider default | API base URL          |
-| `timeout`  | `number`               | `30000`          | Request timeout in ms |
+```typescript
+interface ColonyConfig {
+  defaults?: {
+    model?: "sonnet" | "opus" | "haiku";
+    tools?: string[];
+    permissionMode?: "default" | "acceptEdits" | "bypassPermissions" | "plan";
+    maxThinkingTokens?: number;
+  };
+  agents?: Record<string, AgentDefinition>;
+  hooks?: {
+    beforeHatch?: (config: DroneConfig) => DroneConfig | Promise<DroneConfig>;
+    afterHatch?: (drone: Drone) => void | Promise<void>;
+    beforeBuzz?: (prompt: string, drone: Drone) => string | Promise<string>;
+    afterComplete?: (result: CompleteEvent, drone: Drone) => void | Promise<void>;
+  };
+}
+```
 
 ### Drone Options
 
-| Option         | Type                                 | Default      | Description       |
-| -------------- | ------------------------------------ | ------------ | ----------------- |
-| `cwd`          | `string`                             | (required)   | Working directory |
-| `model`        | `"fast" \| "balanced" \| "powerful"` | `"balanced"` | Model tier        |
-| `tools`        | `string[]`                           | `[]`         | Available tools   |
-| `systemPrompt` | `string`                             | `""`         | System prompt     |
-| `metadata`     | `Record<string, unknown>`            | `{}`         | Custom metadata   |
+| Option              | Type                                                          | Default     | Description                      |
+| ------------------- | ------------------------------------------------------------- | ----------- | -------------------------------- |
+| `cwd`               | `string`                                                      | (required)  | Working directory                |
+| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`  | Model tier                       |
+| `tools`             | `string[]`                                                    | `[]`        | Available tools                  |
+| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"` | Permission mode                  |
+| `maxThinkingTokens` | `number`                                                      | `undefined` | Max tokens for extended thinking |
+| `systemPrompt`      | `string`                                                      | `undefined` | Custom system prompt             |
+| `agents`            | `Record<string, AgentDefinition>`                             | `undefined` | Custom agent definitions         |
+| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined` | MCP server configurations        |
+| `metadata`          | `Record<string, unknown>`                                     | `{}`        | Custom metadata                  |
+
+### Permission Modes
+
+| Mode                  | Description                                   |
+| --------------------- | --------------------------------------------- |
+| `"default"`           | Standard permission checks with user prompts  |
+| `"acceptEdits"`       | Auto-approve file edits without prompting     |
+| `"bypassPermissions"` | Skip all permission checks (use with caution) |
+| `"plan"`              | Planning mode - analysis only, no execution   |
 
 ## Events
 
 ### Drone Events
 
-| Event        | Payload            | Description              |
-| ------------ | ------------------ | ------------------------ |
-| `message`    | `AssistantMessage` | New message from the LLM |
-| `tool:start` | `ToolStartEvent`   | Tool execution started   |
-| `tool:end`   | `ToolEndEvent`     | Tool execution completed |
-| `status`     | `DroneStatus`      | Status changed           |
-| `complete`   | `CompleteEvent`    | Operation completed      |
-| `error`      | `Error`            | Error occurred           |
+| Event             | Payload            | Description                   |
+| ----------------- | ------------------ | ----------------------------- |
+| `message`         | `AssistantMessage` | Complete message from the LLM |
+| `message:partial` | `string`           | Streaming message chunk       |
+| `tool:start`      | `ToolStartEvent`   | Tool execution started        |
+| `tool:end`        | `ToolEndEvent`     | Tool execution completed      |
+| `status`          | `DroneStatus`      | Status changed                |
+| `complete`        | `CompleteEvent`    | Operation completed           |
+| `error`           | `Error`            | Error occurred                |
 
 ### AIColony Events
 
 | Event           | Payload         | Description        |
 | --------------- | --------------- | ------------------ |
-| `drone:hatched` | `Drone`         | New Drone hatched  |
+| `drone:hatched` | `Drone`         | New Drone created  |
 | `drone:retired` | `string`        | Drone retired (ID) |
 | `error`         | `Error, Drone?` | Error occurred     |
+
+## API Reference
+
+### AIColony
+
+```typescript
+class AIColony {
+  constructor(config?: ColonyConfig);
+
+  // Drone management
+  hatch(config: DroneConfig): Promise<Drone>;
+  recall(sessionId: string, config?: Partial<DroneConfig>): Promise<Drone>;
+  getDrone(droneId: string): Drone | undefined;
+  retire(droneId: string): void;
+  listDrones(): DroneInfo[];
+
+  // Configuration
+  getDefaults(): ColonyDefaults | undefined;
+  setDefaults(defaults: ColonyDefaults): void;
+  getAgents(): Record<string, AgentDefinition>;
+}
+```
+
+### Drone
+
+```typescript
+class Drone extends EventEmitter {
+  // Properties
+  readonly id: string;
+  readonly sessionId: string | undefined;
+  readonly cwd: string;
+  readonly status: DroneStatus;
+  readonly createdAt: Date;
+  readonly metadata: Record<string, unknown>;
+  readonly model: Model;
+
+  // Interaction
+  buzz(prompt: string): Promise<void>;
+  interrupt(): void;
+  retire(): void;
+
+  // History
+  getMessages(options?: { limit?: number; offset?: number }): AssistantMessage[];
+  getLastMessage(): AssistantMessage | undefined;
+  clearMessages(): void;
+}
+```
+
+## Types
+
+```typescript
+type Model = "sonnet" | "opus" | "haiku";
+type PermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "plan";
+type DroneStatus = "idle" | "thinking" | "tool_running" | "error";
+
+interface AssistantMessage {
+  id: string;
+  role: "assistant";
+  content: string;
+  timestamp: Date;
+}
+
+interface ToolStartEvent {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+  timestamp: Date;
+}
+
+interface ToolEndEvent {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+  result: unknown;
+  isError: boolean;
+  durationMs: number;
+  timestamp: Date;
+}
+
+interface CompleteEvent {
+  success: boolean;
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+  };
+  durationMs: number;
+  timestamp: Date;
+}
+```
+
+## Error Handling
+
+The library provides custom error types for better error handling:
+
+```typescript
+import { HyperhiveError, DroneError, BuzzError, ToolError, ConfigError } from "@hyperhive/colony";
+
+drone.on("error", (err) => {
+  if (err instanceof BuzzError) {
+    console.error(`Buzz failed: ${err.message}`);
+    console.error(`Drone: ${err.droneId}, Session: ${err.sessionId}`);
+  } else if (err instanceof ToolError) {
+    console.error(`Tool ${err.toolName} failed: ${err.message}`);
+  }
+});
+```
+
+| Error Class      | Description                             |
+| ---------------- | --------------------------------------- |
+| `HyperhiveError` | Base error class for all library errors |
+| `DroneError`     | Errors related to Drone operations      |
+| `BuzzError`      | Errors during buzz() execution          |
+| `ToolError`      | Errors during tool execution            |
+| `ConfigError`    | Configuration validation errors         |
 
 ## License
 

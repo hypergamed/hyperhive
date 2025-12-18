@@ -1,16 +1,20 @@
 import { EventEmitter } from "events";
-import { Drone } from "./drone.js";
-import type { ColonyConfig, DroneConfig, LLMProvider } from "./types.js";
+import { Drone } from "./drone";
+import type {
+  ColonyConfig,
+  DroneConfig,
+  DroneInfo,
+  ColonyDefaults,
+  ColonyHooks,
+  AgentDefinition,
+  DroneInstance,
+} from "./types";
 
 /**
- * Drone info returned by listDrones.
+ * Generates a unique drone ID.
  */
-export interface DroneInfo {
-  id: string;
-  cwd: string;
-  status: string;
-  createdAt: Date;
-  metadata: Record<string, unknown>;
+function generateDroneId(): string {
+  return `drone_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 9)}`;
 }
 
 /**
@@ -24,92 +28,180 @@ export interface DroneInfo {
  * import { AIColony } from '@hyperhive/colony';
  *
  * const colony = new AIColony({
- *   apiKey: process.env.ANTHROPIC_API_KEY,
- *   provider: 'claude',
+ *   defaults: {
+ *     model: 'sonnet',
+ *     tools: ['Read', 'Edit', 'Bash'],
+ *     permissionMode: 'acceptEdits',
+ *   },
  * });
  *
- * const claudeDrone = await colony.hatch({
+ * const drone = await colony.hatch({
  *   cwd: '/path/to/project',
  * });
  *
- * claudeDrone.on('message', (msg) => console.log(msg.content));
- * await claudeDrone.buzz('Fix the bug in auth.ts');
+ * drone.on('message', (msg) => console.log(msg.content));
+ * drone.on('message:partial', (chunk) => process.stdout.write(chunk));
+ * await drone.buzz('Fix the bug in auth.ts');
  * ```
  */
 export class AIColony extends EventEmitter {
-  private readonly _config: Required<ColonyConfig>;
+  private _defaults: ColonyDefaults;
+  private readonly _agents: Record<string, AgentDefinition>;
+  private readonly _hooks: ColonyHooks;
   private readonly _drones = new Map<string, Drone>();
 
-  constructor(config: ColonyConfig) {
+  constructor(config?: ColonyConfig) {
     super();
 
-    this._config = {
-      apiKey: config.apiKey,
-      provider: config.provider ?? "claude",
-      baseUrl: config.baseUrl ?? this.getDefaultBaseUrl(config.provider ?? "claude"),
-      timeout: config.timeout ?? 30000,
-    };
-  }
-
-  /**
-   * Gets the default base URL for a provider.
-   */
-  private getDefaultBaseUrl(provider: LLMProvider): string {
-    switch (provider) {
-      case "claude":
-      case "anthropic":
-        return "https://api.anthropic.com";
-      case "openai":
-        return "https://api.openai.com";
-      default:
-        return "https://api.anthropic.com";
-    }
+    this._defaults = config?.defaults ?? {};
+    this._agents = config?.agents ?? {};
+    this._hooks = config?.hooks ?? {};
   }
 
   /**
    * Hatches a new Drone (creates a new LLM session).
    *
    * @param config - Drone configuration
+   * @returns The newly created Drone
+   *
+   * @example
+   * ```typescript
+   * const drone = await colony.hatch({
+   *   cwd: '/project',
+   *   model: 'opus',
+   *   systemPrompt: 'You are a security expert.',
+   * });
+   * ```
    */
-  hatch(config: DroneConfig): Promise<Drone> {
-    const id = `drone_${String(Date.now())}_${Math.random().toString(36).substring(2, 9)}`;
-    const drone = new Drone(id, config);
+  async hatch(config: DroneConfig): Promise<Drone> {
+    // Apply beforeHatch hook if defined
+    let finalConfig = config;
+    if (this._hooks.beforeHatch) {
+      finalConfig = await this._hooks.beforeHatch(config);
+    }
+
+    // Merge colony agents with drone agents
+    const mergedAgents = {
+      ...this._agents,
+      ...finalConfig.agents,
+    };
+
+    const hasAgents = Object.keys(mergedAgents).length > 0;
+
+    const id = generateDroneId();
+    const drone = new Drone(
+      id,
+      {
+        ...finalConfig,
+        agents: hasAgents ? mergedAgents : undefined,
+      },
+      this._defaults
+    );
 
     this._drones.set(id, drone);
     this.emit("drone:hatched", drone);
 
-    return Promise.resolve(drone);
+    // Apply afterHatch hook if defined
+    if (this._hooks.afterHatch) {
+      await this._hooks.afterHatch(drone);
+    }
+
+    return drone;
   }
 
   /**
-   * Recalls an existing Drone by ID (reconnects to session).
+   * Recalls (resumes) an existing session by SDK session ID.
    *
-   * @param id - Drone ID
+   * Creates a new Drone that will resume the previous session
+   * when buzz() is called.
+   *
+   * @param sessionId - The SDK session ID to resume
+   * @param config - Drone configuration (cwd is required)
+   * @returns A new Drone configured to resume the session
+   *
+   * @example
+   * ```typescript
+   * // Save the session ID somewhere
+   * const sessionId = drone.sessionId;
+   *
+   * // Later, resume the session
+   * const resumed = await colony.recall(sessionId, { cwd: '/project' });
+   * await resumed.buzz('Continue from where we left off');
+   * ```
    */
-  recall(id: string): Drone | undefined {
-    return this._drones.get(id);
+  async recall(sessionId: string, config: DroneConfig): Promise<Drone> {
+    // Apply beforeHatch hook if defined
+    let finalConfig = config;
+    if (this._hooks.beforeHatch) {
+      finalConfig = await this._hooks.beforeHatch(config);
+    }
+
+    // Merge colony agents with drone agents
+    const mergedAgents = {
+      ...this._agents,
+      ...finalConfig.agents,
+    };
+
+    const hasAgents = Object.keys(mergedAgents).length > 0;
+
+    const id = generateDroneId();
+    const drone = new Drone(
+      id,
+      {
+        ...finalConfig,
+        agents: hasAgents ? mergedAgents : undefined,
+      },
+      this._defaults
+    );
+
+    // Set the session ID so the drone resumes on first buzz
+    // @ts-expect-error - accessing private property to set session ID for resume
+    drone._sessionId = sessionId;
+
+    this._drones.set(id, drone);
+    this.emit("drone:hatched", drone);
+
+    // Apply afterHatch hook if defined
+    if (this._hooks.afterHatch) {
+      await this._hooks.afterHatch(drone);
+    }
+
+    return drone;
+  }
+
+  /**
+   * Gets a Drone by its internal ID.
+   *
+   * @param droneId - The internal drone ID (not session ID)
+   * @returns The Drone if found, undefined otherwise
+   */
+  getDrone(droneId: string): Drone | undefined {
+    return this._drones.get(droneId);
   }
 
   /**
    * Retires a Drone and removes it from tracking.
    *
-   * @param id - Drone ID to retire
+   * @param droneId - Drone ID to retire
    */
-  async retire(id: string): Promise<void> {
-    const drone = this._drones.get(id);
+  retire(droneId: string): void {
+    const drone = this._drones.get(droneId);
     if (drone) {
-      await drone.retire();
-      this._drones.delete(id);
-      this.emit("drone:retired", id);
+      drone.retire();
+      this._drones.delete(droneId);
+      this.emit("drone:retired", droneId);
     }
   }
 
   /**
    * Lists all active Drones.
+   *
+   * @returns Array of drone information
    */
   listDrones(): DroneInfo[] {
     return Array.from(this._drones.values()).map((drone) => ({
       id: drone.id,
+      sessionId: drone.sessionId,
       cwd: drone.cwd,
       status: drone.status,
       createdAt: drone.createdAt,
@@ -118,35 +210,32 @@ export class AIColony extends EventEmitter {
   }
 
   /**
-   * Gets the configured API key (masked for security).
+   * Gets the current default configuration.
+   *
+   * @returns The default configuration applied to all drones
    */
-  getApiKeyMasked(): string {
-    const key = this._config.apiKey;
-    if (key.length <= 8) {
-      return "****";
-    }
-    return `${key.slice(0, 4)}...${key.slice(-4)}`;
+  getDefaults(): ColonyDefaults {
+    return { ...this._defaults };
   }
 
   /**
-   * Gets the configured base URL.
+   * Sets the default configuration.
+   *
+   * Note: This only affects newly hatched drones, not existing ones.
+   *
+   * @param defaults - New default configuration
    */
-  getBaseUrl(): string {
-    return this._config.baseUrl;
+  setDefaults(defaults: ColonyDefaults): void {
+    this._defaults = { ...defaults };
   }
 
   /**
-   * Gets the configured timeout.
+   * Gets all registered custom agents.
+   *
+   * @returns Record of agent definitions
    */
-  getTimeout(): number {
-    return this._config.timeout;
-  }
-
-  /**
-   * Gets the configured provider.
-   */
-  getProvider(): LLMProvider {
-    return this._config.provider;
+  getAgents(): Record<string, AgentDefinition> {
+    return { ...this._agents };
   }
 }
 
@@ -154,7 +243,7 @@ export class AIColony extends EventEmitter {
  * AIColony event types for typed event handling.
  */
 export interface ColonyEvents {
-  "drone:hatched": [drone: Drone];
+  "drone:hatched": [drone: DroneInstance];
   "drone:retired": [droneId: string];
-  error: [error: Error, drone?: Drone];
+  error: [error: Error, drone?: DroneInstance];
 }

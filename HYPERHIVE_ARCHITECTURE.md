@@ -176,7 +176,7 @@ interface ColonyConfig {
   defaults?: {
     model?: "sonnet" | "opus" | "haiku";
     tools?: string[];
-    permissionMode?: "acceptEdits" | "plan" | "bypassPermissions";
+    permissionMode?: "default" | "acceptEdits" | "bypassPermissions" | "plan";
     maxThinkingTokens?: number;
   };
 
@@ -197,9 +197,9 @@ class AIColony {
 
   // Drone management
   hatch(options: DroneConfig): Promise<Drone>;
-  recall(droneId: string, options?: Partial<DroneConfig>): Promise<Drone>;
+  recall(sessionId: string, config?: Partial<DroneConfig>): Promise<Drone>;
   getDrone(droneId: string): Drone | undefined;
-  retire(droneId: string): Promise<void>;
+  retire(droneId: string): void;
   listDrones(): DroneInfo[];
 
   // Configuration
@@ -265,8 +265,8 @@ class Drone extends EventEmitter {
 
   // Interaction
   buzz(prompt: string): Promise<void>;
-  interrupt(): Promise<void>;
-  retire(): Promise<void>;
+  interrupt(): void;
+  retire(): void;
 
   // History
   getMessages(options?: { limit?: number; offset?: number }): Message[];
