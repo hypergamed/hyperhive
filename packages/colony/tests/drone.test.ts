@@ -709,30 +709,41 @@ describe("Drone", () => {
       expect(drone.status).toBe("idle");
     });
 
-    it("should use colony defaults for interactiveTools", () => {
-      const drone = new Drone(
-        "test-id",
-        { cwd: "/test" },
-        { interactiveTools: ["AskUserQuestion", "ExitPlanMode"] }
-      );
+    it("should include built-in interactive tools by default", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
 
       // Access private config to verify
       // @ts-expect-error - accessing private property for testing
       const config = drone._config;
-      expect(config.interactiveTools).toEqual(["AskUserQuestion", "ExitPlanMode"]);
+      // Built-in tools (AskUserQuestion) should always be included
+      expect(config.interactiveTools).toContain("AskUserQuestion");
     });
 
-    it("should override colony defaults with drone config for interactiveTools", () => {
+    it("should merge colony defaults with built-in interactive tools", () => {
+      const drone = new Drone("test-id", { cwd: "/test" }, { interactiveTools: ["ExitPlanMode"] });
+
+      // Access private config to verify
+      // @ts-expect-error - accessing private property for testing
+      const config = drone._config;
+      // Should have both built-in and colony defaults
+      expect(config.interactiveTools).toContain("AskUserQuestion");
+      expect(config.interactiveTools).toContain("ExitPlanMode");
+    });
+
+    it("should merge drone config with built-in interactive tools", () => {
       const drone = new Drone(
         "test-id",
         { cwd: "/test", interactiveTools: ["CustomTool"] },
-        { interactiveTools: ["AskUserQuestion"] }
+        { interactiveTools: ["ExitPlanMode"] } // drone config overrides colony defaults
       );
 
       // Access private config to verify
       // @ts-expect-error - accessing private property for testing
       const config = drone._config;
-      expect(config.interactiveTools).toEqual(["CustomTool"]);
+      // Should have built-in + drone config (not colony defaults since drone config overrides)
+      expect(config.interactiveTools).toContain("AskUserQuestion");
+      expect(config.interactiveTools).toContain("CustomTool");
+      expect(config.interactiveTools).not.toContain("ExitPlanMode");
     });
   });
 });

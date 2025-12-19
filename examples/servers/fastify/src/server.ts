@@ -35,8 +35,6 @@ async function main(): Promise<void> {
     defaults: {
       model: "sonnet",
       permissionMode: "bypassPermissions",
-      // Enable AskUserQuestion as interactive tool so it emits tool:input events
-      interactiveTools: ["AskUserQuestion"],
     },
     websocket: {
       enabled: true,

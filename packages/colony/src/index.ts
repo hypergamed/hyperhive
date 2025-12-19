@@ -1,6 +1,6 @@
 // Classes
 export { AIColony } from "./colony";
-export { Drone } from "./drone";
+export { Drone, BUILTIN_INTERACTIVE_TOOLS } from "./drone";
 
 // History
 export { InMemoryHistoryStore } from "./history/in-memory-store";

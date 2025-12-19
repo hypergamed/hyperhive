@@ -18,6 +18,12 @@ import { getSdkQuery } from "./sdk-adapters/claude-agent-sdk-adapter";
 import type { HistoryStore, ToolInputItem } from "./history/types";
 
 /**
+ * Built-in interactive tools that are always included by default.
+ * These tools require user input before continuing execution.
+ */
+export const BUILTIN_INTERACTIVE_TOOLS: readonly string[] = ["AskUserQuestion"] as const;
+
+/**
  * Generates a unique ID for messages and tool calls.
  */
 function generateId(prefix: string): string {
@@ -97,8 +103,11 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
         ...config.env,
       },
       metadata: config.metadata ?? {},
-      // Interactive tool config
-      interactiveTools: config.interactiveTools ?? defaults?.interactiveTools ?? [],
+      // Interactive tool config - merge built-in tools with user-provided ones
+      interactiveTools: [
+        ...BUILTIN_INTERACTIVE_TOOLS,
+        ...(config.interactiveTools ?? defaults?.interactiveTools ?? []),
+      ],
       onToolInput: config.onToolInput,
       inputTimeoutMs: config.inputTimeoutMs ?? defaults?.inputTimeoutMs,
     };
