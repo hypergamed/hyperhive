@@ -2,6 +2,7 @@ import { useState } from "react";
 import { X, Plus, Trash2, Folder, GitBranch } from "lucide-react";
 import { useHiveContext } from "../../context/hive-context";
 import { Button } from "../ui/button";
+import { Select } from "../ui/select";
 import type { RegisterHiveBody, WorktreeCleanupPolicy } from "../../api/types";
 
 interface RepositoryInput {
@@ -290,24 +291,19 @@ export function RegisterHiveModal() {
                     className="w-full px-3 py-2 bg-[var(--color-bg-input)] border border-[var(--color-border)] rounded-lg text-sm font-mono text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-neon-cyan)]/50"
                   />
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-[var(--color-text-secondary)] mb-2">
-                    Cleanup Policy
-                  </label>
-                  <select
-                    value={cleanupPolicy}
-                    onChange={(e) => {
-                      setCleanupPolicy(e.target.value as WorktreeCleanupPolicy);
-                    }}
-                    className="w-full px-3 py-2 bg-[var(--color-bg-input)] border border-[var(--color-border)] rounded-lg text-sm text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-neon-cyan)]/50"
-                  >
-                    <option value="manual">Manual - Keep worktrees until explicitly removed</option>
-                    <option value="on-complete">
-                      On Complete - Remove worktree when drone retires
-                    </option>
-                    <option value="on-error">On Error - Remove worktree only on error</option>
-                  </select>
-                </div>
+                <Select
+                  label="Cleanup Policy"
+                  value={cleanupPolicy}
+                  onChange={(e) => {
+                    setCleanupPolicy(e.target.value as WorktreeCleanupPolicy);
+                  }}
+                >
+                  <option value="manual">Manual - Keep worktrees until explicitly removed</option>
+                  <option value="on-complete">
+                    On Complete - Remove worktree when drone retires
+                  </option>
+                  <option value="on-error">On Error - Remove worktree only on error</option>
+                </Select>
               </div>
             </details>
           </div>

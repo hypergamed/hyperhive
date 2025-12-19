@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useHiveContext } from "../../context/hive-context";
 import { useDroneContext } from "../../context/drone-context";
 import { Button } from "../ui/button";
+import { Select } from "../ui/select";
 import { api } from "../../api/client";
 import type { CreateWorktreeBody, Model, PermissionMode } from "../../api/types";
 
@@ -173,28 +174,23 @@ export function CreateWorktreeModal() {
             )}
 
             {/* Repository Selection */}
-            <div>
-              <label className="block text-sm font-medium text-[var(--color-text-secondary)] mb-2">
-                Repository <span className="text-[var(--color-error)]">*</span>
-              </label>
-              <select
-                value={repositoryName}
-                onChange={(e) => {
-                  setRepositoryName(e.target.value);
-                  const repo = currentHive.repositories.find((r) => r.name === e.target.value);
-                  if (repo?.defaultBranch) {
-                    setBranch(repo.defaultBranch);
-                  }
-                }}
-                className="w-full px-3 py-2 bg-[var(--color-bg-input)] border border-[var(--color-border)] rounded-lg text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-neon-cyan)]/50"
-              >
-                {currentHive.repositories.map((repo) => (
-                  <option key={repo.name} value={repo.name}>
-                    {repo.name} ({repo.path})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Select
+              label="Repository"
+              value={repositoryName}
+              onChange={(e) => {
+                setRepositoryName(e.target.value);
+                const repo = currentHive.repositories.find((r) => r.name === e.target.value);
+                if (repo?.defaultBranch) {
+                  setBranch(repo.defaultBranch);
+                }
+              }}
+            >
+              {currentHive.repositories.map((repo) => (
+                <option key={repo.name} value={repo.name}>
+                  {repo.name} ({repo.path})
+                </option>
+              ))}
+            </Select>
 
             {/* Branch Mode Selection */}
             <div>
@@ -320,39 +316,29 @@ export function CreateWorktreeModal() {
             {createDrone && (
               <div className="space-y-4 pl-4 border-l-2 border-[var(--color-neon-purple)]/30">
                 <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--color-text-secondary)] mb-2">
-                      Model
-                    </label>
-                    <select
-                      value={model}
-                      onChange={(e) => {
-                        setModel(e.target.value as Model);
-                      }}
-                      className="w-full px-3 py-2 bg-[var(--color-bg-input)] border border-[var(--color-border)] rounded-lg text-sm text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-neon-purple)]/50"
-                    >
-                      <option value="haiku">Haiku (Fast)</option>
-                      <option value="sonnet">Sonnet (Balanced)</option>
-                      <option value="opus">Opus (Powerful)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--color-text-secondary)] mb-2">
-                      Permission Mode
-                    </label>
-                    <select
-                      value={permissionMode}
-                      onChange={(e) => {
-                        setPermissionMode(e.target.value as PermissionMode);
-                      }}
-                      className="w-full px-3 py-2 bg-[var(--color-bg-input)] border border-[var(--color-border)] rounded-lg text-sm text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-neon-purple)]/50"
-                    >
-                      <option value="default">Default</option>
-                      <option value="acceptEdits">Accept Edits</option>
-                      <option value="bypassPermissions">Bypass Permissions</option>
-                      <option value="plan">Plan Mode</option>
-                    </select>
-                  </div>
+                  <Select
+                    label="Model"
+                    value={model}
+                    onChange={(e) => {
+                      setModel(e.target.value as Model);
+                    }}
+                  >
+                    <option value="haiku">Haiku (Fast)</option>
+                    <option value="sonnet">Sonnet (Balanced)</option>
+                    <option value="opus">Opus (Powerful)</option>
+                  </Select>
+                  <Select
+                    label="Permission Mode"
+                    value={permissionMode}
+                    onChange={(e) => {
+                      setPermissionMode(e.target.value as PermissionMode);
+                    }}
+                  >
+                    <option value="default">Default</option>
+                    <option value="acceptEdits">Accept Edits</option>
+                    <option value="bypassPermissions">Bypass Permissions</option>
+                    <option value="plan">Plan Mode</option>
+                  </Select>
                 </div>
 
                 <div>

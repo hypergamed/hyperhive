@@ -12,7 +12,7 @@ interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
 const baseSelectClasses = `
   w-full rounded-lg appearance-none
   bg-[var(--color-bg-surface)] border border-[var(--color-border)]
-  pl-4 pr-10 py-2.5
+  pl-4 pr-12 py-2.5
   text-[var(--color-text-primary)]
   transition-all duration-200
   focus:outline-none focus:border-[var(--color-neon-cyan)] focus:ring-1 focus:ring-[var(--color-neon-cyan)]/50
@@ -47,7 +47,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           >
             {children}
           </select>
-          <div className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]">
+          <div className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]">
             <ChevronDown className="w-4 h-4" />
           </div>
         </div>
