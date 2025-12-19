@@ -2,6 +2,26 @@
 
 Fastify plugin for Hyperhive - integrates the AIColony controller with Fastify applications, providing auto-registered REST routes, WebSocket streaming, and lifecycle hooks.
 
+## Features
+
+- **Auto-registered REST API** - Full CRUD operations for drones with configurable prefix
+- **WebSocket Streaming** - Real-time streaming via `@fastify/websocket`
+- **Lifecycle Hooks** - Hook into drone events with HTTP request context
+- **Hive & Queue Access** - Full access to hive management and task queue via decorator
+- **Bring Your Own Auth** - Add preValidation hooks for authentication
+
+## Table of Contents
+
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [REST API Routes](#rest-api-routes)
+- [WebSocket Protocol](#websocket-protocol)
+- [Hive & Queue Access](#hive--queue-access)
+- [Plugin Options](#plugin-options)
+- [Lifecycle Hooks](#lifecycle-hooks)
+- [Manual API Access](#manual-api-access)
+- [TypeScript](#typescript)
+
 ## Installation
 
 ```bash
@@ -9,6 +29,11 @@ npm install @hyperhive/plugin-fastify @hyperhive/colony fastify
 # or
 pnpm add @hyperhive/plugin-fastify @hyperhive/colony fastify
 ```
+
+**Requirements:**
+
+- Node.js 22+
+- `ANTHROPIC_API_KEY` environment variable
 
 ## Quick Start
 
@@ -26,7 +51,6 @@ app.addHook("preValidation", async (request, reply) => {
 });
 
 await app.register(hyperhivePlugin, {
-  apiKey: process.env.ANTHROPIC_API_KEY,
   routePrefix: "/api/v1/drones",
   defaults: { model: "sonnet" },
   hooks: {
@@ -39,13 +63,6 @@ await app.listen({ port: 3000 });
 // REST routes available at /api/v1/drones/*
 // WebSocket at ws://localhost:3000/api/v1/drones/:id/ws
 ```
-
-## Features
-
-- **Auto-registered REST API** - Full CRUD operations for drones with configurable prefix
-- **WebSocket streaming** - Real-time streaming via `@fastify/websocket`
-- **Lifecycle hooks** - Hook into drone events with HTTP request context
-- **Bring your own auth** - Add preValidation hooks for authentication
 
 ## REST API Routes
 
@@ -87,7 +104,7 @@ Retrieve conversation history with optional filtering and pagination.
 # Get all history
 curl http://localhost:3000/api/drones/{id}/history
 
-# Filter by type (user, assistant, tool)
+# Filter by type (user, assistant, tool, tool_input)
 curl "http://localhost:3000/api/drones/{id}/history?types=user,assistant"
 
 # With pagination
@@ -96,11 +113,11 @@ curl "http://localhost:3000/api/drones/{id}/history?limit=50&offset=0"
 
 **Query Parameters:**
 
-| Parameter | Type   | Description                                       |
-| --------- | ------ | ------------------------------------------------- |
-| `types`   | string | Comma-separated list: `user`, `assistant`, `tool` |
-| `limit`   | number | Maximum number of items to return                 |
-| `offset`  | number | Number of items to skip                           |
+| Parameter | Type   | Description                                                     |
+| --------- | ------ | --------------------------------------------------------------- |
+| `types`   | string | Comma-separated list: `user`, `assistant`, `tool`, `tool_input` |
+| `limit`   | number | Maximum number of items to return                               |
+| `offset`  | number | Number of items to skip                                         |
 
 **Response:**
 
@@ -109,66 +126,20 @@ curl "http://localhost:3000/api/drones/{id}/history?limit=50&offset=0"
   items: HistoryItem[];  // Array of history items
   total: number;         // Total count (before pagination)
 }
-
-// HistoryItem is one of:
-interface UserMessageItem {
-  type: "user";
-  id: string;
-  droneId: string;
-  content: string;
-  timestamp: string;
-}
-
-interface AssistantMessageItem {
-  type: "assistant";
-  id: string;
-  droneId: string;
-  content: string;
-  timestamp: string;
-}
-
-interface ToolExecutionItem {
-  type: "tool";
-  id: string;
-  droneId: string;
-  tool: string;
-  input: Record<string, unknown>;
-  status: "running" | "success" | "error";
-  result?: unknown;
-  durationMs?: number;
-  timestamp: string;
-}
 ```
 
 ### Get Colony-Wide History
-
-Retrieve conversation history across all drones in the colony.
 
 ```bash
 # Get all history (newest first)
 curl http://localhost:3000/api/drones/history
 
-# Filter by type
-curl "http://localhost:3000/api/drones/history?types=assistant,tool"
-
 # Filter by specific drones
 curl "http://localhost:3000/api/drones/history?droneIds=drone_1,drone_2"
 
 # With pagination and sort order
-curl "http://localhost:3000/api/drones/history?limit=50&offset=0&sortOrder=desc"
+curl "http://localhost:3000/api/drones/history?limit=50&sortOrder=desc"
 ```
-
-**Query Parameters:**
-
-| Parameter   | Type   | Description                                       |
-| ----------- | ------ | ------------------------------------------------- |
-| `types`     | string | Comma-separated list: `user`, `assistant`, `tool` |
-| `droneIds`  | string | Comma-separated list of drone IDs to filter       |
-| `limit`     | number | Maximum number of items to return                 |
-| `offset`    | number | Number of items to skip                           |
-| `sortOrder` | string | Sort by timestamp: `asc` or `desc` (default)      |
-
-**Response:** Same format as single-drone history endpoint.
 
 ## WebSocket Protocol
 
@@ -234,10 +205,8 @@ Connect to `ws://localhost:3000/api/drones/:id/ws` for real-time streaming.
 
 When a drone uses an interactive tool (like `AskUserQuestion`), the server sends a `tool:input` message. The client must respond with either `tool:respond` or `tool:skip`.
 
-#### Example Flow
-
 ```typescript
-// 1. Server sends tool:input when interactive tool is invoked
+// 1. Server sends tool:input
 {
   type: "tool:input",
   data: {
@@ -261,32 +230,142 @@ When a drone uses an interactive tool (like `AskUserQuestion`), the server sends
   }
 }
 
-// 2. Client responds with user's answer
-{
-  type: "tool:respond",
-  id: "input_abc123",
-  data: { answers: { "Which database do you want to use?": "PostgreSQL" } }
-}
+// 2. Client responds
+{ type: "tool:respond", id: "input_abc123", data: { answers: { "Which database?": "PostgreSQL" } } }
+```
 
-// Or skip the input
-{
-  type: "tool:skip",
-  id: "input_abc123",
-  reason: "User cancelled"
-}
+## Hive & Queue Access
+
+The full Hive and TaskQueue functionality from `@hyperhive/colony` is accessible via the `app.colony` decorator.
+
+### Hive Management
+
+```typescript
+import Fastify from "fastify";
+import { hyperhivePlugin } from "@hyperhive/plugin-fastify";
+
+const app = Fastify();
+await app.register(hyperhivePlugin);
+
+// Register a hive
+const hive = app.colony.registerHive({
+  id: "my-project",
+  name: "My Project",
+  repositories: [{ name: "main", path: "/code/project", defaultBranch: "main" }],
+  cleanupPolicy: "auto",
+});
+
+// Hatch drone in hive (creates worktree automatically)
+app.post("/api/hive/:hiveId/drone", async (request) => {
+  const { hiveId } = request.params as { hiveId: string };
+  const { branch, prompt } = request.body as { branch: string; prompt: string };
+
+  const drone = await app.colony.hatchInHive(
+    hiveId,
+    { repositoryName: "main", newBranch: branch },
+    { model: "sonnet" }
+  );
+
+  await drone.buzz(prompt);
+  return { droneId: drone.id, worktreeId: drone.worktreeId };
+});
+
+// List hives
+app.get("/api/hives", async () => {
+  return app.colony.listHives();
+});
+
+// List worktrees for a hive
+app.get("/api/hive/:hiveId/worktrees", async (request) => {
+  const { hiveId } = request.params as { hiveId: string };
+  return app.colony.listWorktrees(hiveId);
+});
+```
+
+### Task Queue
+
+```typescript
+// Enqueue a task (when worktree is busy)
+app.post("/api/hive/:hiveId/queue", async (request) => {
+  const { hiveId } = request.params as { hiveId: string };
+  const { branch, prompt, priority } = request.body as {
+    branch: string;
+    prompt: string;
+    priority?: number;
+  };
+
+  const taskId = await app.colony.enqueueTask({
+    hiveId,
+    repositoryName: "main",
+    worktreeConfig: { repositoryName: "main", newBranch: branch },
+    droneConfig: { model: "sonnet" },
+    prompt,
+    priority,
+  });
+
+  return { taskId };
+});
+
+// Get queued tasks
+app.get("/api/hive/:hiveId/queue", async (request) => {
+  const { hiveId } = request.params as { hiveId: string };
+  return app.colony.getQueuedTasks(hiveId);
+});
+
+// Cancel a queued task
+app.delete("/api/queue/:taskId", async (request) => {
+  const { taskId } = request.params as { taskId: string };
+  const cancelled = await app.colony.cancelQueuedTask(taskId);
+  return { cancelled };
+});
+```
+
+### Colony Events
+
+Subscribe to colony-wide events for real-time updates:
+
+```typescript
+// Hive events
+app.colony.on("hive:registered", (hive) => {
+  console.log(`Hive registered: ${hive.id}`);
+});
+
+app.colony.on("hive:removed", (hiveId) => {
+  console.log(`Hive removed: ${hiveId}`);
+});
+
+// Worktree events
+app.colony.on("worktree:created", (worktree) => {
+  console.log(`Worktree created: ${worktree.id} in ${worktree.path}`);
+});
+
+app.colony.on("worktree:removed", (worktreeId, hiveId) => {
+  console.log(`Worktree removed: ${worktreeId} from hive ${hiveId}`);
+});
+
+// Queue events
+app.colony.on("task:queued", (task) => {
+  console.log(`Task queued: ${task.id} with priority ${task.priority}`);
+});
+
+app.colony.on("task:dequeued", (taskId, hiveId) => {
+  console.log(`Task dequeued: ${taskId} from hive ${hiveId}`);
+});
 ```
 
 ## Plugin Options
 
-| Option           | Type               | Default             | Description                          |
-| ---------------- | ------------------ | ------------------- | ------------------------------------ |
-| `apiKey`         | `string`           | -                   | Anthropic API key                    |
-| `decoratorName`  | `string`           | `"colony"`          | Name for Fastify decorator           |
-| `routePrefix`    | `string`           | `"/api/drones"`     | Route prefix for all endpoints       |
-| `registerRoutes` | `boolean`          | `true`              | Auto-register REST routes            |
-| `websocket`      | `WebSocketOptions` | `{ enabled: true }` | WebSocket configuration              |
-| `defaults`       | `ColonyDefaults`   | -                   | Default configuration for all drones |
-| `hooks`          | `PluginHooks`      | -                   | Lifecycle hooks                      |
+| Option            | Type               | Default             | Description                          |
+| ----------------- | ------------------ | ------------------- | ------------------------------------ | ----------------------------------- |
+| `decoratorName`   | `string`           | `"colony"`          | Name for Fastify decorator           |
+| `routePrefix`     | `string`           | `"/api/drones"`     | Route prefix for all endpoints       |
+| `registerRoutes`  | `boolean`          | `true`              | Auto-register REST routes            |
+| `websocket`       | `WebSocketOptions` | `{ enabled: true }` | WebSocket configuration              |
+| `defaults`        | `ColonyDefaults`   | -                   | Default configuration for all drones |
+| `hooks`           | `PluginHooks`      | -                   | Lifecycle hooks                      |
+| `historyStore`    | `HistoryStore`     | -                   | Custom history store                 |
+| `worktreeManager` | `WorktreeManager`  | -                   | Custom worktree manager              |
+| `taskQueue`       | `TaskQueue         | null`               | -                                    | Custom task queue (null = disabled) |
 
 ### WebSocket Options
 
@@ -295,7 +374,7 @@ When a drone uses an interactive tool (like `AskUserQuestion`), the server sends
 | `enabled`    | `boolean` | `true`    | Enable WebSocket support       |
 | `maxPayload` | `number`  | `1048576` | Max payload size (1MB default) |
 
-### Lifecycle Hooks
+## Lifecycle Hooks
 
 All hooks receive the HTTP request context, enabling auth-aware operations:
 

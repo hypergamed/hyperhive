@@ -1,12 +1,29 @@
 # @hyperhive/colony
 
-A TypeScript library wrapping the Claude Agent SDK with a clean, event-driven API.
+Core library for Hyperhive - a TypeScript wrapper for the Claude Agent SDK with hive-based parallel execution support.
 
-## Nomenclature
+## Features
 
-- **AIColony**: The central controller that manages all LLM sessions
-- **Drone**: An autonomous agent - an active LLM session
-- **buzz()**: Method to send prompts to the LLM
+- **Hive & Worktree Management** - Safe parallel AI development with git worktrees
+- **One-Drone-Per-Worktree** - Prevents git conflicts automatically
+- **Task Queue** - Automatic queuing when repositories are busy
+- **Event-Driven API** - Real-time events for messages, tools, and status
+- **Session Management** - Pause and resume LLM conversations
+- **Interactive Tools** - Support for tools requiring user input
+- **Pluggable Storage** - Custom history stores and task queues
+
+## Table of Contents
+
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Hive & Worktree Management](#hive--worktree-management)
+- [Task Queue](#task-queue)
+- [Configuration](#configuration)
+- [Events](#events)
+- [Interactive Tools](#interactive-tools)
+- [History Store](#history-store)
+- [API Reference](#api-reference)
+- [Error Handling](#error-handling)
 
 ## Installation
 
@@ -18,14 +35,17 @@ pnpm add @hyperhive/colony
 yarn add @hyperhive/colony
 ```
 
-**Note:** This library requires `@anthropic-ai/claude-agent-sdk` as a peer dependency. Authentication is handled via the `ANTHROPIC_API_KEY` environment variable.
+**Requirements:**
 
-## Usage
+- Node.js 22+
+- `ANTHROPIC_API_KEY` environment variable
+
+## Quick Start
 
 ```typescript
 import { AIColony } from "@hyperhive/colony";
 
-// Create the central controller with defaults
+// Create the colony controller
 const colony = new AIColony({
   defaults: {
     model: "sonnet",
@@ -33,50 +53,203 @@ const colony = new AIColony({
   },
 });
 
-// Hatch a Drone (create LLM session)
+// Hatch a drone (create LLM session)
 const drone = await colony.hatch({
   cwd: "/path/to/project",
-  metadata: { userId: "user-123" },
 });
 
 // Listen to events
-drone.on("message", (msg) => {
-  console.log("Claude:", msg.content);
-});
+drone.on("message", (msg) => console.log("AI:", msg.content));
+drone.on("tool:start", ({ tool }) => console.log(`Running ${tool}...`));
+drone.on("complete", ({ durationMs }) => console.log(`Done in ${durationMs}ms`));
 
-drone.on("message:partial", (chunk) => {
-  process.stdout.write(chunk);
-});
-
-drone.on("tool:start", ({ tool }) => {
-  console.log(`Running ${tool}...`);
-});
-
-drone.on("tool:end", ({ tool, durationMs }) => {
-  console.log(`${tool} completed in ${durationMs}ms`);
-});
-
-drone.on("complete", ({ usage, durationMs }) => {
-  console.log(`Tokens: ${usage.inputTokens}/${usage.outputTokens} in ${durationMs}ms`);
-});
-
-drone.on("error", (err) => {
-  console.error("Error:", err.message);
-});
-
-// Send a prompt with buzz()
-await drone.buzz("Fix the authentication bug in auth.ts");
-
-// Get conversation history
-const messages = drone.getMessages();
-
-// Resume a previous session
-const resumed = await colony.recall(drone.sessionId!, {
-  cwd: "/path/to/project",
-});
+// Send a prompt
+await drone.buzz("Fix the authentication bug");
 
 // Clean up
 colony.retire(drone.id);
+```
+
+## Hive & Worktree Management
+
+Hives enable safe parallel AI development by managing git worktrees.
+
+### Registering a Hive
+
+```typescript
+const colony = new AIColony();
+
+const hive = colony.registerHive({
+  id: "my-project",
+  name: "My Project",
+  repositories: [
+    {
+      name: "main",
+      path: "/code/my-project",
+      defaultBranch: "main",
+    },
+  ],
+  cleanupPolicy: "auto", // auto | manual | on-success | on-error
+});
+```
+
+### Hatching in a Hive
+
+```typescript
+// Creates worktree and hatches drone
+const drone = await colony.hatchInHive(
+  "my-project",
+  {
+    repositoryName: "main",
+    newBranch: "feat/user-auth",
+  },
+  {
+    model: "sonnet",
+    systemPrompt: "Implement user authentication",
+  }
+);
+
+// drone.cwd = worktree path
+// drone.hiveId = "my-project"
+// drone.worktreeId = "wt_xxx"
+
+await drone.buzz("Add login functionality");
+
+// Worktree cleaned based on policy
+colony.retire(drone.id);
+```
+
+### Worktree Configuration
+
+```typescript
+interface WorktreeConfig {
+  repositoryName: string; // Repository in the hive
+  branch?: string; // Existing branch to checkout
+  newBranch?: string; // Create new branch
+  suffix?: string; // Custom directory suffix
+}
+```
+
+### Cleanup Policies
+
+| Policy       | Behavior                               |
+| ------------ | -------------------------------------- |
+| `auto`       | Always clean up when drone retires     |
+| `manual`     | Never auto-clean                       |
+| `on-success` | Clean up only on successful completion |
+| `on-error`   | Clean up only on error                 |
+
+### Listing Resources
+
+```typescript
+const hives = colony.listHives();
+const worktrees = colony.listWorktrees("my-project");
+const worktree = colony.getWorktreeForDrone(drone.id);
+```
+
+## Task Queue
+
+Tasks automatically queue when worktrees are busy.
+
+### Basic Usage
+
+```typescript
+const colony = new AIColony();
+// TaskQueue enabled by default
+
+// First drone gets worktree immediately
+const drone1 = await colony.hatchInHive("my-project", {
+  repositoryName: "main",
+  newBranch: "feat/task-1",
+});
+
+// Second task is queued (repo busy)
+const taskId = await colony.enqueueTask({
+  hiveId: "my-project",
+  repositoryName: "main",
+  worktreeConfig: { repositoryName: "main", newBranch: "feat/task-2" },
+  droneConfig: { model: "sonnet" },
+  prompt: "Implement feature X",
+  priority: 5,
+});
+
+// When drone1 retires, queued task auto-processes
+colony.retire(drone1.id);
+```
+
+### Queue Configuration
+
+```typescript
+import { AIColony, InMemoryTaskQueue } from "@hyperhive/colony";
+
+// Custom configuration
+const colony = new AIColony({
+  taskQueue: new InMemoryTaskQueue({
+    maxSize: 100,
+    defaultPriority: 0,
+  }),
+});
+
+// Disable queue (fail immediately if busy)
+const colony = new AIColony({
+  taskQueue: null,
+});
+```
+
+### Queue Operations
+
+```typescript
+const tasks = await colony.getQueuedTasks();
+const hiveTasks = await colony.getQueuedTasks("my-project");
+const cancelled = await colony.cancelQueuedTask(taskId);
+```
+
+### Custom Queue Implementation
+
+```typescript
+import type { TaskQueue, QueuedTaskConfig, QueuedTask } from "@hyperhive/colony";
+
+class RedisTaskQueue implements TaskQueue {
+  enqueue(config: QueuedTaskConfig): Promise<string> {
+    /* ... */
+  }
+  dequeue(hiveId: string, repoName: string): Promise<QueuedTask | undefined> {
+    /* ... */
+  }
+  peek(hiveId: string, repoName: string): Promise<QueuedTask | undefined> {
+    /* ... */
+  }
+  remove(taskId: string): Promise<boolean> {
+    /* ... */
+  }
+  getQueuedTasks(hiveId?: string): Promise<QueuedTask[]> {
+    /* ... */
+  }
+  getQueueInfo(): Promise<TaskQueueInfo> {
+    /* ... */
+  }
+  clear(hiveId?: string): Promise<void> {
+    /* ... */
+  }
+  markProcessing(taskId: string): Promise<boolean> {
+    /* ... */
+  }
+  markCompleted(taskId: string): Promise<boolean> {
+    /* ... */
+  }
+  markFailed(taskId: string, error: Error): Promise<boolean> {
+    /* ... */
+  }
+  on(event: string, listener: Function): this {
+    /* ... */
+  }
+  off(event: string, listener: Function): this {
+    /* ... */
+  }
+  once(event: string, listener: Function): this {
+    /* ... */
+  }
+}
 ```
 
 ## Configuration
@@ -92,11 +265,13 @@ interface ColonyConfig {
     maxThinkingTokens?: number;
     shell?: string;
     env?: Record<string, string>;
-    interactiveTools?: string[]; // Tools requiring user input
-    inputTimeoutMs?: number; // Timeout for interactive tool input
+    interactiveTools?: string[];
+    inputTimeoutMs?: number;
   };
   agents?: Record<string, AgentDefinition>;
-  historyStore?: HistoryStore; // Custom history store (default: InMemoryHistoryStore)
+  historyStore?: HistoryStore;
+  worktreeManager?: WorktreeManager;
+  taskQueue?: TaskQueue | null; // null = disabled
   hooks?: {
     beforeHatch?: (config: DroneConfig) => DroneConfig | Promise<DroneConfig>;
     afterHatch?: (drone: Drone) => void | Promise<void>;
@@ -108,103 +283,143 @@ interface ColonyConfig {
 
 ### Drone Options
 
-| Option              | Type                                                          | Default               | Description                                |
-| ------------------- | ------------------------------------------------------------- | --------------------- | ------------------------------------------ |
-| `cwd`               | `string`                                                      | (required)            | Working directory                          |
-| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`            | Model tier                                 |
-| `tools`             | `string[]`                                                    | `[]`                  | Available tools (empty = all tools)        |
-| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"`           | Permission mode                            |
-| `maxThinkingTokens` | `number`                                                      | `undefined`           | Max tokens for extended thinking           |
-| `systemPrompt`      | `string`                                                      | `undefined`           | Custom system prompt                       |
-| `agents`            | `Record<string, AgentDefinition>`                             | `undefined`           | Custom agent definitions                   |
-| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined`           | MCP server configurations                  |
-| `shell`             | `string`                                                      | `"/bin/bash"`         | Shell for Bash commands                    |
-| `env`               | `Record<string, string>`                                      | `{}`                  | Additional environment variables           |
-| `metadata`          | `Record<string, unknown>`                                     | `{}`                  | Custom metadata                            |
-| `interactiveTools`  | `string[]`                                                    | `["AskUserQuestion"]` | Tools that require user input              |
-| `onToolInput`       | `ToolInputHandler`                                            | `undefined`           | Callback for auto-responding to tool input |
-| `inputTimeoutMs`    | `number`                                                      | `undefined`           | Timeout for interactive tool input (ms)    |
+| Option              | Type                                                          | Default               | Description                   |
+| ------------------- | ------------------------------------------------------------- | --------------------- | ----------------------------- |
+| `cwd`               | `string`                                                      | (required)            | Working directory             |
+| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`            | Model tier                    |
+| `tools`             | `string[]`                                                    | `[]`                  | Available tools (empty = all) |
+| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"`           | Permission mode               |
+| `maxThinkingTokens` | `number`                                                      | `undefined`           | Max tokens for thinking       |
+| `systemPrompt`      | `string`                                                      | `undefined`           | Custom system prompt          |
+| `agents`            | `Record<string, AgentDefinition>`                             | `undefined`           | Custom agent definitions      |
+| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined`           | MCP server configurations     |
+| `shell`             | `string`                                                      | `"/bin/bash"`         | Shell for Bash commands       |
+| `env`               | `Record<string, string>`                                      | `{}`                  | Environment variables         |
+| `metadata`          | `Record<string, unknown>`                                     | `{}`                  | Custom metadata               |
+| `interactiveTools`  | `string[]`                                                    | `["AskUserQuestion"]` | Tools requiring user input    |
+| `onToolInput`       | `ToolInputHandler`                                            | `undefined`           | Auto-response callback        |
+| `inputTimeoutMs`    | `number`                                                      | `undefined`           | Timeout for interactive input |
 
 ### Permission Modes
 
-| Mode                  | Description                                   |
-| --------------------- | --------------------------------------------- |
-| `"default"`           | Standard permission checks with user prompts  |
-| `"acceptEdits"`       | Auto-approve file edits without prompting     |
-| `"bypassPermissions"` | Skip all permission checks (use with caution) |
-| `"plan"`              | Planning mode - analysis only, no execution   |
+| Mode                  | Description                   |
+| --------------------- | ----------------------------- |
+| `"default"`           | Standard permission checks    |
+| `"acceptEdits"`       | Auto-approve file edits       |
+| `"bypassPermissions"` | Skip all permission checks    |
+| `"plan"`              | Planning mode - analysis only |
 
-### Shell and Environment
+## Events
 
-The `shell` option defaults to `/bin/bash` to avoid issues with shell aliases that may not work in non-TTY mode (e.g., `ls` aliased to `eza`).
+### Drone Events
 
-Environment variables are merged in order: `process.env` < `colony.defaults.env` < `drone.env`, with the shell always set from the `shell` option.
+| Event             | Payload            | Description                  |
+| ----------------- | ------------------ | ---------------------------- |
+| `message`         | `AssistantMessage` | Complete message from LLM    |
+| `message:partial` | `string`           | Streaming message chunk      |
+| `tool:start`      | `ToolStartEvent`   | Tool execution started       |
+| `tool:end`        | `ToolEndEvent`     | Tool execution completed     |
+| `tool:input`      | `ToolInputEvent`   | Interactive tool needs input |
+| `status`          | `DroneStatus`      | Status changed               |
+| `complete`        | `CompleteEvent`    | Operation completed          |
+| `error`           | `Error`            | Error occurred               |
+
+### Colony Events
+
+| Event              | Payload                     | Description        |
+| ------------------ | --------------------------- | ------------------ |
+| `drone:hatched`    | `Drone`                     | New drone created  |
+| `drone:retired`    | `string`                    | Drone retired (ID) |
+| `hive:registered`  | `Hive`                      | Hive registered    |
+| `hive:removed`     | `string`                    | Hive removed (ID)  |
+| `worktree:created` | `Worktree`                  | Worktree created   |
+| `worktree:removed` | `string, string`            | Worktree removed   |
+| `task:queued`      | `QueuedTask`                | Task queued        |
+| `task:dequeued`    | `string, string`            | Task dequeued      |
+| `error`            | `Error, Drone \| undefined` | Error occurred     |
+
+## Interactive Tools
+
+Interactive tools pause execution to request user input.
+
+### Event Listener (Recommended for UI)
 
 ```typescript
-const colony = new AIColony({
-  defaults: {
-    shell: "/bin/zsh", // Use zsh instead of bash
-    env: { MY_API_KEY: "xxx" },
-  },
-});
+drone.on("tool:input", (event) => {
+  console.log(`Tool ${event.tool} requesting input`);
 
-const drone = await colony.hatch({
-  cwd: "/project",
-  env: { CUSTOM_VAR: "value" }, // Merged with defaults
+  if (event.tool === "AskUserQuestion") {
+    // Present questions to user
+    event.respond({ answers: { "Which option?": "Option A" } });
+  }
 });
 ```
 
-### History Store
-
-The library automatically records conversation history (user prompts, assistant messages, and tool executions) using a `HistoryStore`. By default, `InMemoryHistoryStore` is used, but you can provide your own implementation for persistence.
+### Auto-Response Callback
 
 ```typescript
-import { AIColony, InMemoryHistoryStore } from "@hyperhive/colony";
+const drone = await colony.hatch({
+  cwd: "/project",
+  onToolInput: async (event) => {
+    if (event.tool === "AskUserQuestion") {
+      return { answers: { "Confirm?": "Yes" } };
+    }
+  },
+});
+```
 
-// Default: uses InMemoryHistoryStore automatically
+### ToolInputEvent Interface
+
+```typescript
+interface ToolInputEvent {
+  readonly id: string;
+  readonly toolId: string;
+  readonly tool: string;
+  readonly input: Record<string, unknown>;
+  readonly timestamp: Date;
+  readonly timeoutMs: number | undefined;
+  readonly responded: boolean;
+  respond(result: Record<string, unknown>): void;
+  skip(reason?: string): void;
+}
+```
+
+## History Store
+
+Conversation history is recorded using a `HistoryStore`.
+
+### Usage
+
+```typescript
+// Default: InMemoryHistoryStore
 const colony = new AIColony();
 
-// With custom options
+// With options
 const colony = new AIColony({
   historyStore: new InMemoryHistoryStore({
-    maxItemsPerDrone: 1000, // Limit items per drone (optional)
+    maxItemsPerDrone: 1000,
   }),
 });
 
-// Access history for a specific drone
+// Get history for drone
 const result = await colony.historyStore.getHistory(droneId, {
-  types: ["user", "assistant"], // Filter by type (optional)
-  limit: 50, // Pagination (optional)
-  offset: 0, // Pagination (optional)
+  types: ["user", "assistant"],
+  limit: 50,
 });
 
-console.log(result.items); // Array of history items
-console.log(result.total); // Total count (before pagination)
-
-// Access history across ALL drones (colony-wide)
+// Get colony-wide history
 const allHistory = await colony.historyStore.getAllHistory({
-  types: ["assistant", "tool"], // Filter by type (optional)
-  droneIds: ["drone_1", "drone_2"], // Filter by specific drones (optional)
-  limit: 100, // Pagination (optional)
-  offset: 0, // Pagination (optional)
-  sortOrder: "desc", // Sort by timestamp: "asc" or "desc" (default: "desc")
+  types: ["assistant", "tool"],
+  droneIds: ["drone_1", "drone_2"],
+  limit: 100,
+  sortOrder: "desc",
 });
-
-console.log(allHistory.items); // Array of history items from all drones
-console.log(allHistory.total); // Total count across all drones
 ```
 
-#### Custom History Store
-
-Implement the `HistoryStore` interface for custom persistence (e.g., Redis, PostgreSQL):
+### Custom Implementation
 
 ```typescript
-import type {
-  HistoryStore,
-  HistoryItem,
-  GetHistoryOptions,
-  GetHistoryResult,
-} from "@hyperhive/colony";
+import type { HistoryStore, HistoryItem, GetHistoryOptions } from "@hyperhive/colony";
 
 class RedisHistoryStore implements HistoryStore {
   append(item: HistoryItem): Promise<void> {
@@ -226,153 +441,7 @@ class RedisHistoryStore implements HistoryStore {
     /* ... */
   }
 }
-
-const colony = new AIColony({
-  historyStore: new RedisHistoryStore(),
-});
 ```
-
-## Interactive Tools
-
-Interactive tools are tools that pause execution to request user input before continuing. The built-in `AskUserQuestion` tool is always included by default.
-
-### Configuration
-
-```typescript
-const colony = new AIColony({
-  defaults: {
-    interactiveTools: ["AskUserQuestion", "ExitPlanMode"], // Additional interactive tools
-    inputTimeoutMs: 60000, // Global timeout (60 seconds)
-  },
-});
-
-const drone = await colony.hatch({
-  cwd: "/project",
-  interactiveTools: ["AskUserQuestion"], // Override defaults (built-ins always included)
-  inputTimeoutMs: 30000, // Override global timeout
-  onToolInput: async (event) => {
-    // Optional auto-response callback
-    return { answers: { "Question?": "Answer" } };
-  },
-});
-```
-
-### Handling Tool Input
-
-There are two ways to handle interactive tool input:
-
-#### 1. Event Listener (Recommended for UI)
-
-```typescript
-drone.on("tool:input", (event) => {
-  console.log(`Tool ${event.tool} is requesting input`);
-  console.log("Input data:", event.input);
-
-  // For AskUserQuestion, input contains: { questions: [...] }
-  if (event.tool === "AskUserQuestion") {
-    // Present questions to user via UI
-    // When user responds:
-    event.respond({ answers: { "Which option?": "Option A" } });
-  }
-});
-```
-
-#### 2. Auto-Response Callback
-
-```typescript
-const drone = await colony.hatch({
-  cwd: "/project",
-  onToolInput: async (event) => {
-    // Automatically respond to tool input
-    if (event.tool === "AskUserQuestion") {
-      return { answers: { "Confirm?": "Yes" } };
-    }
-    // Return undefined to let event listeners handle it
-  },
-});
-```
-
-### ToolInputEvent Interface
-
-```typescript
-interface ToolInputEvent {
-  readonly id: string; // Unique event ID
-  readonly toolId: string; // SDK tool call ID
-  readonly tool: string; // Tool name (e.g., "AskUserQuestion")
-  readonly input: Record<string, unknown>; // Tool-specific input data
-  readonly timestamp: Date; // When the request was created
-  readonly timeoutMs: number | undefined; // Configured timeout
-  readonly responded: boolean; // Whether already responded
-
-  respond(result: Record<string, unknown>): void; // Provide response
-  skip(reason?: string): void; // Skip without response
-}
-```
-
-### Skipping and Timeouts
-
-```typescript
-drone.on("tool:input", (event) => {
-  // Skip the input request
-  event.skip("User cancelled");
-});
-
-// With timeout configured, input auto-rejects after timeout expires
-const drone = await colony.hatch({
-  cwd: "/project",
-  inputTimeoutMs: 30000, // Auto-reject after 30 seconds
-});
-```
-
-### Built-in Tools
-
-| Tool              | Description                              | Input Format                                                       |
-| ----------------- | ---------------------------------------- | ------------------------------------------------------------------ |
-| `AskUserQuestion` | Asks user questions with multiple choice | `{ questions: Array<{ question, header, options, multiSelect }> }` |
-
-### History Tracking
-
-Interactive tool inputs are tracked in the history store with status:
-
-```typescript
-type ToolInputStatus = "pending" | "responded" | "skipped" | "timeout";
-
-interface ToolInputItem {
-  type: "tool_input";
-  id: string;
-  droneId: string;
-  toolId: string;
-  tool: string;
-  input: Record<string, unknown>;
-  status: ToolInputStatus;
-  result?: unknown; // Response data if responded
-  durationMs?: number; // Time until response/skip/timeout
-  timestamp: Date;
-}
-```
-
-## Events
-
-### Drone Events
-
-| Event             | Payload            | Description                          |
-| ----------------- | ------------------ | ------------------------------------ |
-| `message`         | `AssistantMessage` | Complete message from the LLM        |
-| `message:partial` | `string`           | Streaming message chunk              |
-| `tool:start`      | `ToolStartEvent`   | Tool execution started               |
-| `tool:end`        | `ToolEndEvent`     | Tool execution completed             |
-| `tool:input`      | `ToolInputEvent`   | Interactive tool requires user input |
-| `status`          | `DroneStatus`      | Status changed                       |
-| `complete`        | `CompleteEvent`    | Operation completed                  |
-| `error`           | `Error`            | Error occurred                       |
-
-### AIColony Events
-
-| Event           | Payload         | Description        |
-| --------------- | --------------- | ------------------ |
-| `drone:hatched` | `Drone`         | New Drone created  |
-| `drone:retired` | `string`        | Drone retired (ID) |
-| `error`         | `Error, Drone?` | Error occurred     |
 
 ## API Reference
 
@@ -389,8 +458,26 @@ class AIColony {
   hatch(config: DroneConfig): Promise<Drone>;
   recall(sessionId: string, config?: Partial<DroneConfig>): Promise<Drone>;
   getDrone(droneId: string): Drone | undefined;
-  retire(droneId: string): void;
+  retire(droneId: string, options?: { success?: boolean }): void;
   listDrones(): DroneInfo[];
+
+  // Hive management
+  registerHive(config: HiveConfig): Hive;
+  getHive(hiveId: string): Hive | undefined;
+  listHives(): HiveInfo[];
+  removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void>;
+  hatchInHive(
+    hiveId: string,
+    worktreeConfig: WorktreeConfig,
+    droneConfig?: Partial<DroneConfig>
+  ): Promise<Drone>;
+  listWorktrees(hiveId: string): WorktreeInfo[];
+  getWorktreeForDrone(droneId: string): Worktree | undefined;
+
+  // Queue management
+  enqueueTask(config: QueuedTaskConfig): Promise<string>;
+  getQueuedTasks(hiveId?: string): Promise<QueuedTask[]>;
+  cancelQueuedTask(taskId: string): Promise<boolean>;
 
   // Configuration
   getDefaults(): ColonyDefaults | undefined;
@@ -403,7 +490,6 @@ class AIColony {
 
 ```typescript
 class Drone extends EventEmitter {
-  // Properties
   readonly id: string;
   readonly sessionId: string | undefined;
   readonly cwd: string;
@@ -411,185 +497,54 @@ class Drone extends EventEmitter {
   readonly createdAt: Date;
   readonly metadata: Record<string, unknown>;
   readonly model: Model;
+  readonly hiveId: string | undefined;
+  readonly worktreeId: string | undefined;
 
-  // Interaction
   buzz(prompt: string): Promise<void>;
   interrupt(): void;
   retire(): void;
 
-  // History
   getMessages(options?: { limit?: number; offset?: number }): AssistantMessage[];
   getLastMessage(): AssistantMessage | undefined;
   clearMessages(): void;
 }
 ```
 
-## Types
-
-```typescript
-type Model = "sonnet" | "opus" | "haiku";
-type PermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "plan";
-type DroneStatus = "idle" | "thinking" | "tool_running" | "awaiting_input" | "error";
-
-interface AssistantMessage {
-  id: string;
-  role: "assistant";
-  content: string;
-  timestamp: Date;
-}
-
-interface ToolStartEvent {
-  id: string;
-  tool: string;
-  input: Record<string, unknown>;
-  timestamp: Date;
-}
-
-interface ToolEndEvent {
-  id: string;
-  tool: string;
-  input: Record<string, unknown>;
-  result: unknown;
-  isError: boolean;
-  durationMs: number;
-  timestamp: Date;
-}
-
-interface ToolInputEvent {
-  readonly id: string;
-  readonly toolId: string;
-  readonly tool: string;
-  readonly input: Record<string, unknown>;
-  readonly timestamp: Date;
-  readonly timeoutMs: number | undefined;
-  readonly responded: boolean;
-  respond(result: Record<string, unknown>): void;
-  skip(reason?: string): void;
-}
-
-type ToolInputHandler = (
-  event: ToolInputEvent
-) => Promise<Record<string, unknown>> | Record<string, unknown> | undefined;
-
-interface CompleteEvent {
-  success: boolean;
-  usage: {
-    inputTokens: number;
-    outputTokens: number;
-  };
-  durationMs: number;
-  timestamp: Date;
-}
-```
-
-### History Types
-
-```typescript
-type HistoryItemType = "user" | "assistant" | "tool" | "tool_input";
-type ToolExecutionStatus = "running" | "success" | "error";
-type ToolInputStatus = "pending" | "responded" | "skipped" | "timeout";
-
-interface UserMessageItem {
-  type: "user";
-  id: string;
-  droneId: string;
-  content: string;
-  timestamp: Date;
-}
-
-interface AssistantMessageItem {
-  type: "assistant";
-  id: string;
-  droneId: string;
-  content: string;
-  timestamp: Date;
-}
-
-interface ToolExecutionItem {
-  type: "tool";
-  id: string;
-  droneId: string;
-  tool: string;
-  input: Record<string, unknown>;
-  status: ToolExecutionStatus;
-  result?: unknown;
-  durationMs?: number;
-  timestamp: Date;
-}
-
-interface ToolInputItem {
-  type: "tool_input";
-  id: string;
-  droneId: string;
-  toolId: string;
-  tool: string;
-  input: Record<string, unknown>;
-  status: ToolInputStatus;
-  result?: unknown;
-  durationMs?: number;
-  timestamp: Date;
-}
-
-type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem | ToolInputItem;
-
-interface GetHistoryOptions {
-  types?: HistoryItemType[];
-  limit?: number;
-  offset?: number;
-}
-
-interface GetHistoryResult {
-  items: HistoryItem[];
-  total: number;
-}
-
-interface GetAllHistoryOptions {
-  types?: HistoryItemType[];
-  droneIds?: string[];
-  limit?: number;
-  offset?: number;
-  sortOrder?: "asc" | "desc"; // Default: "desc"
-}
-
-interface GetAllHistoryResult {
-  items: HistoryItem[];
-  total: number;
-}
-
-interface HistoryStore {
-  append(item: HistoryItem): Promise<void>;
-  update(droneId: string, itemId: string, updates: HistoryItemUpdate): Promise<void>;
-  getHistory(droneId: string, options?: GetHistoryOptions): Promise<GetHistoryResult>;
-  getAllHistory(options?: GetAllHistoryOptions): Promise<GetAllHistoryResult>;
-  clear(droneId: string): Promise<void>;
-  delete(droneId: string): Promise<void>;
-}
-```
-
 ## Error Handling
 
-The library provides custom error types for better error handling:
-
 ```typescript
-import { HyperhiveError, DroneError, BuzzError, ToolError, ConfigError } from "@hyperhive/colony";
+import {
+  HyperhiveError,
+  DroneError,
+  BuzzError,
+  ToolError,
+  ConfigError,
+  HiveError,
+  WorktreeError,
+  GitWorktreeError,
+} from "@hyperhive/colony";
 
 drone.on("error", (err) => {
   if (err instanceof BuzzError) {
     console.error(`Buzz failed: ${err.message}`);
-    console.error(`Drone: ${err.droneId}, Session: ${err.sessionId}`);
-  } else if (err instanceof ToolError) {
-    console.error(`Tool ${err.toolName} failed: ${err.message}`);
+  } else if (err instanceof HiveError) {
+    console.error(`Hive error: ${err.message}, hiveId: ${err.hiveId}`);
+  } else if (err instanceof WorktreeError) {
+    console.error(`Worktree error: ${err.message}`);
   }
 });
 ```
 
-| Error Class      | Description                             |
-| ---------------- | --------------------------------------- |
-| `HyperhiveError` | Base error class for all library errors |
-| `DroneError`     | Errors related to Drone operations      |
-| `BuzzError`      | Errors during buzz() execution          |
-| `ToolError`      | Errors during tool execution            |
-| `ConfigError`    | Configuration validation errors         |
+| Error Class        | Description                     |
+| ------------------ | ------------------------------- |
+| `HyperhiveError`   | Base error class                |
+| `DroneError`       | Drone operation errors          |
+| `BuzzError`        | buzz() execution errors         |
+| `ToolError`        | Tool execution errors           |
+| `ConfigError`      | Configuration validation errors |
+| `HiveError`        | Hive operation errors           |
+| `WorktreeError`    | Worktree operation errors       |
+| `GitWorktreeError` | Git command failures            |
 
 ## License
 

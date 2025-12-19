@@ -11,6 +11,17 @@ import type {
 import { createTypedEmitter } from "./types";
 import type { HistoryStore } from "./history/types";
 import { InMemoryHistoryStore } from "./history/in-memory-store";
+import type {
+  HiveConfig,
+  Hive,
+  HiveInfo,
+  Worktree,
+  WorktreeInfo,
+  WorktreeConfig,
+} from "./hive/types";
+import { HiveManager, DefaultWorktreeManager } from "./hive";
+import type { TaskQueue, QueuedTask, QueuedTaskConfig } from "./queue/types";
+import { InMemoryTaskQueue } from "./queue";
 
 /**
  * Generates a unique drone ID.
@@ -52,6 +63,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   private readonly _hooks: ColonyHooks;
   private readonly _drones = new Map<string, Drone>();
   private readonly _historyStore: HistoryStore;
+  private readonly _hiveManager: HiveManager;
+  private readonly _taskQueue: TaskQueue | null;
 
   constructor(config?: ColonyConfig) {
     super();
@@ -60,6 +73,41 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     this._agents = config?.agents ?? {};
     this._hooks = config?.hooks ?? {};
     this._historyStore = config?.historyStore ?? new InMemoryHistoryStore();
+
+    // Initialize HiveManager with optional custom WorktreeManager
+    const worktreeManager = config?.worktreeManager ?? new DefaultWorktreeManager();
+    this._hiveManager = new HiveManager(worktreeManager);
+
+    // Initialize TaskQueue (null = disabled, undefined = use default)
+    if (config?.taskQueue === null) {
+      this._taskQueue = null;
+    } else {
+      this._taskQueue = config?.taskQueue ?? new InMemoryTaskQueue();
+    }
+
+    // Forward HiveManager events to Colony events
+    this._hiveManager.on("hive:registered", (hive) => {
+      this.emit("hive:registered", hive);
+    });
+    this._hiveManager.on("hive:removed", (hiveId) => {
+      this.emit("hive:removed", hiveId);
+    });
+    this._hiveManager.on("worktree:created", (worktree) => {
+      this.emit("worktree:created", worktree);
+    });
+    this._hiveManager.on("worktree:removed", (worktreeId, hiveId) => {
+      this.emit("worktree:removed", worktreeId, hiveId);
+    });
+
+    // Forward TaskQueue events to Colony events
+    if (this._taskQueue) {
+      this._taskQueue.on("task:queued", (task) => {
+        this.emit("task:queued", task);
+      });
+      this._taskQueue.on("task:dequeued", (taskId, hiveId) => {
+        this.emit("task:dequeued", taskId, hiveId);
+      });
+    }
   }
 
   /**
@@ -195,17 +243,41 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   /**
    * Retires a Drone and removes it from tracking.
    * Also deletes the drone's history from the history store.
+   * If the drone was in a hive, handles worktree cleanup and queue processing.
    *
    * @param droneId - Drone ID to retire
+   * @param options - Retirement options
    */
-  retire(droneId: string): void {
+  retire(droneId: string, options?: { success?: boolean }): void {
     const drone = this._drones.get(droneId);
     if (drone) {
+      const hiveId = drone.hiveId;
+      const worktreeId = drone.worktreeId;
+
+      // Get worktree info before cleanup for queue processing
+      let repositoryName: string | undefined;
+      if (hiveId && worktreeId) {
+        const worktree = this._hiveManager.getWorktree(worktreeId);
+        repositoryName = worktree?.repositoryName;
+      }
+
       drone.retire();
       this._drones.delete(droneId);
+
       // Delete history (fire and forget)
       void this._historyStore.delete(droneId);
+
+      // Handle worktree cleanup if drone was in a hive
+      if (hiveId) {
+        void this._hiveManager.handleDroneRetirement(droneId, options?.success ?? true);
+      }
+
       this.emit("drone:retired", droneId);
+
+      // Process next queued task if applicable
+      if (hiveId && repositoryName) {
+        void this.processNextQueuedTask(hiveId, repositoryName);
+      }
     }
   }
 
@@ -222,6 +294,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       status: drone.status,
       createdAt: drone.createdAt,
       metadata: drone.metadata,
+      hiveId: drone.hiveId,
+      worktreeId: drone.worktreeId,
     }));
   }
 
@@ -252,5 +326,261 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    */
   getAgents(): Record<string, AgentDefinition> {
     return { ...this._agents };
+  }
+
+  // ============================================
+  // Hive Management Methods
+  // ============================================
+
+  /**
+   * Gets the HiveManager instance.
+   * Can be used for advanced worktree operations.
+   */
+  get hiveManager(): HiveManager {
+    return this._hiveManager;
+  }
+
+  /**
+   * Gets the TaskQueue instance (if enabled).
+   */
+  get taskQueue(): TaskQueue | null {
+    return this._taskQueue;
+  }
+
+  /**
+   * Registers a new hive (code scope).
+   *
+   * @param config - Hive configuration
+   * @returns The registered hive
+   *
+   * @example
+   * ```typescript
+   * const hive = colony.registerHive({
+   *   id: 'my-project',
+   *   name: 'My Project',
+   *   repositories: [{ name: 'main', path: '/code/my-project' }],
+   *   cleanupPolicy: 'auto',
+   * });
+   * ```
+   */
+  registerHive(config: HiveConfig): Hive {
+    return this._hiveManager.registerHive(config);
+  }
+
+  /**
+   * Gets a hive by ID.
+   *
+   * @param hiveId - The hive ID
+   * @returns The hive if found, undefined otherwise
+   */
+  getHive(hiveId: string): Hive | undefined {
+    return this._hiveManager.getHive(hiveId);
+  }
+
+  /**
+   * Lists all registered hives.
+   *
+   * @returns Array of hive information
+   */
+  listHives(): HiveInfo[] {
+    return this._hiveManager.listHives();
+  }
+
+  /**
+   * Removes a hive and optionally all its worktrees.
+   *
+   * @param hiveId - The hive ID to remove
+   * @param options - Removal options
+   */
+  async removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void> {
+    await this._hiveManager.removeHive(hiveId, options);
+  }
+
+  /**
+   * Lists all worktrees for a hive.
+   *
+   * @param hiveId - The hive ID
+   * @returns Array of worktree information
+   */
+  listWorktrees(hiveId: string): WorktreeInfo[] {
+    return this._hiveManager.listWorktrees(hiveId);
+  }
+
+  /**
+   * Gets the worktree assigned to a drone.
+   *
+   * @param droneId - The drone ID
+   * @returns The worktree if found, undefined otherwise
+   */
+  getWorktreeForDrone(droneId: string): Worktree | undefined {
+    return this._hiveManager.getWorktreeForDrone(droneId);
+  }
+
+  /**
+   * Hatches a new drone in a hive with automatic worktree creation.
+   *
+   * If all worktrees are in use and a task queue is configured,
+   * the task will be queued and processed when a worktree becomes available.
+   *
+   * @param hiveId - The hive ID
+   * @param worktreeConfig - Worktree configuration
+   * @param droneConfig - Optional drone configuration overrides
+   * @returns The hatched drone
+   *
+   * @example
+   * ```typescript
+   * const drone = await colony.hatchInHive('my-project', {
+   *   repositoryName: 'main',
+   *   newBranch: 'feat/auth-fix',
+   * }, {
+   *   model: 'sonnet',
+   *   systemPrompt: 'Fix the authentication bug',
+   * });
+   *
+   * // drone.cwd is the worktree path
+   * // drone.hiveId = 'my-project'
+   * // drone.worktreeId = 'wt_xxx'
+   * ```
+   */
+  async hatchInHive(
+    hiveId: string,
+    worktreeConfig: WorktreeConfig,
+    droneConfig?: Omit<DroneConfig, "cwd" | "hiveId" | "worktreeId">
+  ): Promise<Drone> {
+    const hive = this._hiveManager.getHive(hiveId);
+    if (!hive) {
+      throw new Error(`Hive not found: ${hiveId}`);
+    }
+
+    // Find the repository
+    const repository = hive.repositories.find((r) => r.name === worktreeConfig.repositoryName);
+    if (!repository) {
+      throw new Error(`Repository not found in hive ${hiveId}: ${worktreeConfig.repositoryName}`);
+    }
+
+    // Create worktree
+    const worktree = await this._hiveManager.createWorktree(hiveId, worktreeConfig);
+
+    // Hatch drone with worktree path as cwd
+    const drone = await this.hatch({
+      ...droneConfig,
+      cwd: worktree.path,
+      hiveId,
+      worktreeId: worktree.id,
+    });
+
+    // Assign drone to worktree
+    this._hiveManager.assignDroneToWorktree(drone.id, worktree.id);
+
+    return drone;
+  }
+
+  // ============================================
+  // Task Queue Methods
+  // ============================================
+
+  /**
+   * Enqueues a task for later execution.
+   *
+   * @param config - Queued task configuration
+   * @returns The task ID
+   *
+   * @example
+   * ```typescript
+   * const taskId = await colony.enqueueTask({
+   *   hiveId: 'my-project',
+   *   repositoryName: 'main',
+   *   worktreeConfig: { repositoryName: 'main', newBranch: 'feat/task-1' },
+   *   droneConfig: { model: 'sonnet' },
+   *   prompt: 'Fix the authentication bug',
+   *   priority: 1,
+   * });
+   * ```
+   */
+  async enqueueTask(config: QueuedTaskConfig): Promise<string> {
+    if (!this._taskQueue) {
+      throw new Error("Task queue is not enabled");
+    }
+    return this._taskQueue.enqueue(config);
+  }
+
+  /**
+   * Gets all queued tasks, optionally filtered by hive.
+   *
+   * @param hiveId - Optional hive ID to filter by
+   * @returns Array of queued tasks
+   */
+  async getQueuedTasks(hiveId?: string): Promise<QueuedTask[]> {
+    if (!this._taskQueue) {
+      return [];
+    }
+    return this._taskQueue.getQueuedTasks(hiveId);
+  }
+
+  /**
+   * Cancels a queued task.
+   *
+   * @param taskId - The task ID to cancel
+   * @returns true if the task was cancelled, false if not found
+   */
+  async cancelQueuedTask(taskId: string): Promise<boolean> {
+    if (!this._taskQueue) {
+      return false;
+    }
+    return this._taskQueue.remove(taskId);
+  }
+
+  /**
+   * Processes the next queued task for a hive/repository.
+   * Called automatically when a drone is retired.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns The hatched drone if a task was processed, undefined otherwise
+   */
+  private async processNextQueuedTask(
+    hiveId: string,
+    repositoryName: string
+  ): Promise<Drone | undefined> {
+    if (!this._taskQueue) {
+      return undefined;
+    }
+
+    const task = await this._taskQueue.dequeue(hiveId, repositoryName);
+    if (!task) {
+      return undefined;
+    }
+
+    try {
+      // Mark task as processing
+      await this._taskQueue.markProcessing(task.id);
+
+      // Hatch drone for this task
+      const drone = await this.hatchInHive(task.hiveId, task.worktreeConfig, task.droneConfig);
+
+      // Start the task
+      void drone
+        .buzz(task.prompt)
+        .then(async () => {
+          // Mark task as completed when buzz finishes
+          await this._taskQueue?.markCompleted(task.id);
+        })
+        .catch(async (error: unknown) => {
+          // Mark task as failed if buzz errors
+          await this._taskQueue?.markFailed(
+            task.id,
+            error instanceof Error ? error : new Error(String(error))
+          );
+        });
+
+      return drone;
+    } catch (error) {
+      // Mark task as failed if hatching fails
+      await this._taskQueue.markFailed(
+        task.id,
+        error instanceof Error ? error : new Error(String(error))
+      );
+      return undefined;
+    }
   }
 }

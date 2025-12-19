@@ -1,5 +1,7 @@
 import { EventEmitter } from "events";
 import type { HistoryStore } from "./history/types";
+import type { WorktreeManager, Hive, WorktreeInfo } from "./hive/types";
+import type { TaskQueue, QueuedTask } from "./queue/types";
 
 /**
  * Event map type - maps event names to their argument tuples.
@@ -192,6 +194,19 @@ export interface ColonyConfig {
    * Defaults to InMemoryHistoryStore if not provided.
    */
   historyStore?: HistoryStore;
+
+  /**
+   * Worktree manager for git worktree operations.
+   * Defaults to DefaultWorktreeManager if not provided.
+   */
+  worktreeManager?: WorktreeManager;
+
+  /**
+   * Task queue for managing pending tasks.
+   * Defaults to InMemoryTaskQueue if not provided.
+   * Set to undefined to disable queuing (fail immediately if repo busy).
+   */
+  taskQueue?: TaskQueue | null;
 }
 
 /**
@@ -273,6 +288,18 @@ export interface DroneConfig {
    * Overrides colony default. If not set, uses colony default or waits indefinitely.
    */
   inputTimeoutMs?: number | undefined;
+
+  /**
+   * ID of the hive this drone is associated with.
+   * Set automatically when using hatchInHive().
+   */
+  hiveId?: string | undefined;
+
+  /**
+   * ID of the worktree this drone is using.
+   * Set automatically when using hatchInHive().
+   */
+  worktreeId?: string | undefined;
 }
 
 /**
@@ -293,6 +320,8 @@ export interface ResolvedDroneConfig {
   interactiveTools: string[];
   onToolInput: ToolInputHandler | undefined;
   inputTimeoutMs: number | undefined;
+  hiveId: string | undefined;
+  worktreeId: string | undefined;
 }
 
 /**
@@ -518,6 +547,16 @@ export interface DroneInfo {
    * Custom metadata.
    */
   metadata: Record<string, unknown>;
+
+  /**
+   * Hive ID if drone was hatched in a hive.
+   */
+  hiveId: string | undefined;
+
+  /**
+   * Worktree ID if drone is using a worktree.
+   */
+  worktreeId: string | undefined;
 }
 
 /**
@@ -538,6 +577,12 @@ export interface DroneInstance {
 export interface ColonyEvents {
   "drone:hatched": [drone: DroneInstance];
   "drone:retired": [droneId: string];
+  "hive:registered": [hive: Hive];
+  "hive:removed": [hiveId: string];
+  "worktree:created": [worktree: WorktreeInfo];
+  "worktree:removed": [worktreeId: string, hiveId: string];
+  "task:queued": [task: QueuedTask];
+  "task:dequeued": [taskId: string, hiveId: string];
   error: [error: Error, drone?: DroneInstance];
   [key: string]: unknown[];
 }

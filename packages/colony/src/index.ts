@@ -22,6 +22,45 @@ export type {
 } from "./history/types";
 export type { InMemoryHistoryStoreOptions } from "./history/in-memory-store";
 
+// Hive
+export { HiveManager, DefaultWorktreeManager } from "./hive";
+export { HiveError, WorktreeError, GitWorktreeError } from "./hive/errors";
+export type {
+  // Repository and Hive types
+  HiveRepository,
+  HiveConfig,
+  Hive,
+  HiveInfo,
+  WorktreeCleanupPolicy,
+
+  // Worktree types
+  WorktreeStatus,
+  WorktreeConfig,
+  Worktree,
+  WorktreeInfo,
+  WorktreeOperationResult,
+
+  // Manager interfaces
+  WorktreeManager,
+
+  // Event types
+  HiveManagerEvents,
+} from "./hive/types";
+
+// Task Queue
+export { InMemoryTaskQueue } from "./queue";
+export type {
+  TaskPriority,
+  QueuedTaskStatus,
+  QueuedTask,
+  QueuedTaskConfig,
+  TaskQueueConfig,
+  TaskQueueInfo,
+  TaskQueue,
+  TaskQueueEvents,
+} from "./queue/types";
+export type { InMemoryTaskQueueOptions } from "./queue/task-queue";
+
 // SDK Adapter (for testing and custom implementations)
 export {
   setGlobalSdkQuery,
