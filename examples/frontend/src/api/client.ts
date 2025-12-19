@@ -6,6 +6,8 @@ import type {
   ErrorResponse,
   HistoryResponse,
   GetHistoryOptions,
+  AllHistoryResponse,
+  GetAllHistoryOptions,
 } from "./types";
 
 const API_BASE = "/api/drones";
@@ -111,6 +113,32 @@ export const api = {
     const url = `${API_BASE}/${id}/history${query ? `?${query}` : ""}`;
     const response = await fetch(url);
     return handleResponse<HistoryResponse>(response);
+  },
+
+  /**
+   * Get colony-wide history with optional filtering and pagination.
+   */
+  async getAllHistory(options?: GetAllHistoryOptions): Promise<AllHistoryResponse> {
+    const params = new URLSearchParams();
+    if (options?.types && options.types.length > 0) {
+      params.set("types", options.types.join(","));
+    }
+    if (options?.droneIds && options.droneIds.length > 0) {
+      params.set("droneIds", options.droneIds.join(","));
+    }
+    if (options?.limit !== undefined) {
+      params.set("limit", String(options.limit));
+    }
+    if (options?.offset !== undefined) {
+      params.set("offset", String(options.offset));
+    }
+    if (options?.sortOrder !== undefined) {
+      params.set("sortOrder", options.sortOrder);
+    }
+    const query = params.toString();
+    const url = `${API_BASE}/history${query ? `?${query}` : ""}`;
+    const response = await fetch(url);
+    return handleResponse<AllHistoryResponse>(response);
   },
 
   /**

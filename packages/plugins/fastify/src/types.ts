@@ -219,6 +219,25 @@ export interface HistoryResponse {
   total: number;
 }
 
+/**
+ * Query params for colony-wide history endpoint.
+ */
+export interface GetAllHistoryQuery {
+  types?: string;
+  droneIds?: string;
+  limit?: string;
+  offset?: string;
+  sortOrder?: "asc" | "desc";
+}
+
+/**
+ * Response for colony-wide history endpoint.
+ */
+export interface AllHistoryResponse {
+  items: HistoryItem[];
+  total: number;
+}
+
 // Re-export history types for convenience
 export type { HistoryItem, HistoryItemType };
 

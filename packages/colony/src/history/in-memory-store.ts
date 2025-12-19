@@ -14,6 +14,8 @@ import type {
   HistoryItemUpdate,
   GetHistoryOptions,
   GetHistoryResult,
+  GetAllHistoryOptions,
+  GetAllHistoryResult,
 } from "./types";
 
 /**
@@ -114,6 +116,48 @@ export class InMemoryHistoryStore implements HistoryStore {
   delete(droneId: string): Promise<void> {
     this._history.delete(droneId);
     return Promise.resolve();
+  }
+
+  getAllHistory(options?: GetAllHistoryOptions): Promise<GetAllHistoryResult> {
+    // Collect all items from all drones
+    let allItems: HistoryItem[] = [];
+
+    for (const [droneId, items] of this._history.entries()) {
+      // Filter by droneIds if specified
+      if (options?.droneIds !== undefined && options.droneIds.length > 0) {
+        if (!options.droneIds.includes(droneId)) {
+          continue;
+        }
+      }
+      allItems = allItems.concat(items);
+    }
+
+    // Filter by types
+    if (options?.types !== undefined && options.types.length > 0) {
+      const types = new Set(options.types);
+      allItems = allItems.filter((item) => types.has(item.type));
+    }
+
+    // Sort by timestamp
+    const sortOrder = options?.sortOrder ?? "desc";
+    allItems.sort((a, b) => {
+      const diff = a.timestamp.getTime() - b.timestamp.getTime();
+      return sortOrder === "desc" ? -diff : diff;
+    });
+
+    const total = allItems.length;
+
+    // Apply offset
+    if (options?.offset !== undefined && options.offset > 0) {
+      allItems = allItems.slice(options.offset);
+    }
+
+    // Apply limit
+    if (options?.limit !== undefined && options.limit > 0) {
+      allItems = allItems.slice(0, options.limit);
+    }
+
+    return Promise.resolve({ items: allItems, total });
   }
 
   /**

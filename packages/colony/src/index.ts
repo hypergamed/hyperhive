@@ -15,6 +15,8 @@ export type {
   ToolExecutionStatus,
   GetHistoryOptions,
   GetHistoryResult,
+  GetAllHistoryOptions,
+  GetAllHistoryResult,
 } from "./history/types";
 export type { InMemoryHistoryStoreOptions } from "./history/in-memory-store";
 

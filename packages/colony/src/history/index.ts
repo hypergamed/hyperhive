@@ -13,6 +13,8 @@ export type {
   HistoryStore,
   GetHistoryOptions,
   GetHistoryResult,
+  GetAllHistoryOptions,
+  GetAllHistoryResult,
 } from "./types";
 
 export { InMemoryHistoryStore } from "./in-memory-store";

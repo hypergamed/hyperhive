@@ -19,6 +19,8 @@ import type {
   ToolExecutionInfo,
   GetHistoryQuery,
   HistoryResponse,
+  GetAllHistoryQuery,
+  AllHistoryResponse,
 } from "../types.js";
 
 /**
@@ -117,6 +119,53 @@ export function registerDroneRoutes(
     return colony.listDrones();
   });
 
+  // GET /drones/history - Get colony-wide history with pagination
+  // NOTE: This route MUST be registered before /:id routes to avoid conflicts
+  fastify.get<{
+    Querystring: GetAllHistoryQuery;
+    Reply: AllHistoryResponse;
+  }>(
+    `${prefix}/history`,
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            types: { type: "string" },
+            droneIds: { type: "string" },
+            limit: { type: "string" },
+            offset: { type: "string" },
+            sortOrder: { type: "string", enum: ["asc", "desc"] },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const colony = getColony(fastify);
+      const { types, droneIds, limit, offset, sortOrder } = request.query;
+
+      // Parse comma-separated strings
+      const typesArray = types
+        ? (types.split(",").filter(Boolean) as HistoryItemType[])
+        : undefined;
+
+      const droneIdsArray = droneIds ? droneIds.split(",").filter(Boolean) : undefined;
+
+      const result = await colony.historyStore.getAllHistory({
+        ...(typesArray !== undefined && { types: typesArray }),
+        ...(droneIdsArray !== undefined && { droneIds: droneIdsArray }),
+        ...(limit !== undefined && { limit: parseInt(limit, 10) }),
+        ...(offset !== undefined && { offset: parseInt(offset, 10) }),
+        ...(sortOrder !== undefined && { sortOrder }),
+      });
+
+      return {
+        items: result.items,
+        total: result.total,
+      };
+    }
+  );
+
   // GET /drones/:id - Get drone info (without history)
   fastify.get<{ Params: DroneIdParams; Reply: DroneInfoResponse | ErrorResponse }>(
     `${prefix}/:id`,
@@ -176,9 +225,9 @@ export function registerDroneRoutes(
         : undefined;
 
       const result = await colony.historyStore.getHistory(request.params.id, {
-        types: typesArray,
-        limit: limit ? parseInt(limit, 10) : undefined,
-        offset: offset ? parseInt(offset, 10) : undefined,
+        ...(typesArray !== undefined && { types: typesArray }),
+        ...(limit !== undefined && { limit: parseInt(limit, 10) }),
+        ...(offset !== undefined && { offset: parseInt(offset, 10) }),
       });
 
       return {

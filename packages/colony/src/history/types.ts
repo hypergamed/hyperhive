@@ -123,6 +123,52 @@ export interface GetHistoryOptions {
 }
 
 /**
+ * Options for querying history across all drones.
+ */
+export interface GetAllHistoryOptions {
+  /**
+   * Filter by item types.
+   */
+  types?: HistoryItemType[];
+
+  /**
+   * Filter by drone IDs.
+   */
+  droneIds?: string[];
+
+  /**
+   * Maximum number of items to return.
+   */
+  limit?: number;
+
+  /**
+   * Number of items to skip (for pagination).
+   */
+  offset?: number;
+
+  /**
+   * Sort order by timestamp.
+   * @default "desc"
+   */
+  sortOrder?: "asc" | "desc";
+}
+
+/**
+ * Result from getAllHistory query.
+ */
+export interface GetAllHistoryResult {
+  /**
+   * The history items matching the query.
+   */
+  items: HistoryItem[];
+
+  /**
+   * Total number of items matching the query (before limit/offset).
+   */
+  total: number;
+}
+
+/**
  * Result from getHistory query.
  */
 export interface GetHistoryResult {
@@ -202,4 +248,12 @@ export interface HistoryStore {
    * @param droneId - The drone ID
    */
   delete(droneId: string): Promise<void>;
+
+  /**
+   * Get history across all drones with optional filtering and pagination.
+   *
+   * @param options - Query options (types, droneIds, limit, offset, sortOrder)
+   * @returns History items and total count
+   */
+  getAllHistory(options?: GetAllHistoryOptions): Promise<GetAllHistoryResult>;
 }

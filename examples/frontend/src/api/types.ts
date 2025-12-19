@@ -90,6 +90,19 @@ export interface HistoryResponse {
   total: number;
 }
 
+export interface GetAllHistoryOptions {
+  types?: HistoryItemType[];
+  droneIds?: string[];
+  limit?: number;
+  offset?: number;
+  sortOrder?: "asc" | "desc";
+}
+
+export interface AllHistoryResponse {
+  items: HistoryItem[];
+  total: number;
+}
+
 // ==================== REST API Types ====================
 
 export interface DroneInfo {
