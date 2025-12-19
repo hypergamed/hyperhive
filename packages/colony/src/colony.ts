@@ -1,4 +1,3 @@
-import { EventEmitter } from "events";
 import { Drone } from "./drone";
 import type {
   ColonyConfig,
@@ -7,8 +6,9 @@ import type {
   ColonyDefaults,
   ColonyHooks,
   AgentDefinition,
-  DroneInstance,
+  ColonyEvents,
 } from "./types";
+import { createTypedEmitter } from "./types";
 
 /**
  * Generates a unique drone ID.
@@ -44,7 +44,7 @@ function generateDroneId(): string {
  * await drone.buzz('Fix the bug in auth.ts');
  * ```
  */
-export class AIColony extends EventEmitter {
+export class AIColony extends createTypedEmitter<ColonyEvents>() {
   private _defaults: ColonyDefaults;
   private readonly _agents: Record<string, AgentDefinition>;
   private readonly _hooks: ColonyHooks;
@@ -155,8 +155,7 @@ export class AIColony extends EventEmitter {
     );
 
     // Set the session ID so the drone resumes on first buzz
-    // @ts-expect-error - accessing private property to set session ID for resume
-    drone._sessionId = sessionId;
+    drone._setSessionIdForResume(sessionId);
 
     this._drones.set(id, drone);
     this.emit("drone:hatched", drone);
@@ -237,13 +236,4 @@ export class AIColony extends EventEmitter {
   getAgents(): Record<string, AgentDefinition> {
     return { ...this._agents };
   }
-}
-
-/**
- * AIColony event types for typed event handling.
- */
-export interface ColonyEvents {
-  "drone:hatched": [drone: DroneInstance];
-  "drone:retired": [droneId: string];
-  error: [error: Error, drone?: DroneInstance];
 }

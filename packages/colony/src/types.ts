@@ -1,3 +1,31 @@
+import { EventEmitter } from "events";
+
+/**
+ * Event map type - maps event names to their argument tuples.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type EventMap = Record<string, any[]>;
+
+/**
+ * Typed EventEmitter interface for type-safe event handling.
+ * Provides compile-time checking for event names and listener arguments.
+ */
+export interface TypedEventEmitter<Events extends EventMap> {
+  on<K extends keyof Events>(event: K, listener: (...args: Events[K]) => void): this;
+  off<K extends keyof Events>(event: K, listener: (...args: Events[K]) => void): this;
+  once<K extends keyof Events>(event: K, listener: (...args: Events[K]) => void): this;
+  emit<K extends keyof Events>(event: K, ...args: Events[K]): boolean;
+  removeAllListeners(event?: keyof Events): this;
+  listenerCount(event: keyof Events): number;
+}
+
+/**
+ * Helper type to create a typed EventEmitter class.
+ * Usage: class MyClass extends createTypedEmitter<MyEvents>() { }
+ */
+export const createTypedEmitter = <Events extends EventMap>() =>
+  EventEmitter as unknown as new () => TypedEventEmitter<Events> & EventEmitter;
+
 /**
  * Supported Claude model tiers.
  */
@@ -404,6 +432,7 @@ export interface ColonyEvents {
   "drone:hatched": [drone: DroneInstance];
   "drone:retired": [droneId: string];
   error: [error: Error, drone?: DroneInstance];
+  [key: string]: unknown[];
 }
 
 /**
@@ -444,4 +473,20 @@ export interface DroneEvents {
    * Emitted when an error occurs.
    */
   error: [error: Error];
+
+  /**
+   * Index signature to satisfy EventMap constraint.
+   */
+  [key: string]: unknown[];
+}
+
+/**
+ * Context for tracking message state during SDK message processing.
+ * Used internally by Drone for message accumulation.
+ */
+export interface MessageContext {
+  getCurrentMessageContent: () => string;
+  setCurrentMessageContent: (content: string) => void;
+  getCurrentMessageId: () => string | undefined;
+  setCurrentMessageId: (id: string) => void;
 }

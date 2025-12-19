@@ -335,4 +335,172 @@ describe("Drone", () => {
     expect(typeof completeEvent.durationMs).toBe("number");
     expect(completeEvent.timestamp).toBeInstanceOf(Date);
   });
+
+  it("should handle interrupt during active buzz", async () => {
+    // Create a mock that yields messages with a controllable flow
+    const messages = [
+      { type: "system" as const, subtype: "init", session_id: "test-session" },
+      {
+        type: "stream_event" as const,
+        uuid: "msg-1",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello" } },
+      },
+      {
+        type: "stream_event" as const,
+        uuid: "msg-1",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: " world" } },
+      },
+    ];
+
+    setGlobalSdkQuery(async function* () {
+      for (const msg of messages) {
+        yield msg;
+        // Small delay to allow interrupt to happen
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    });
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const partialHandler = vi.fn();
+
+    drone.on("message:partial", partialHandler);
+
+    // Start buzz and interrupt after first message
+    const buzzPromise = drone.buzz("Hello");
+
+    // Wait a bit then interrupt
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    drone.interrupt();
+
+    await buzzPromise;
+
+    // Should have received at least one partial message before interrupt
+    expect(partialHandler).toHaveBeenCalled();
+    expect(drone.status).toBe("idle");
+  });
+
+  it("should emit separate messages for different UUIDs in sequence", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery([
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "assistant",
+          uuid: "msg-1",
+          message: { content: [{ type: "text", text: "First message" }] },
+        },
+        {
+          type: "assistant",
+          uuid: "msg-2",
+          message: { content: [{ type: "text", text: "Second message" }] },
+        },
+      ])
+    );
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const messageHandler = vi.fn();
+
+    drone.on("message", messageHandler);
+
+    await drone.buzz("Hello");
+
+    // Should have emitted two separate messages
+    expect(messageHandler).toHaveBeenCalledTimes(2);
+    const firstMessage = messageHandler.mock.calls[0]?.[0] as { content: string } | undefined;
+    const secondMessage = messageHandler.mock.calls[1]?.[0] as { content: string } | undefined;
+    expect(firstMessage?.content).toBe("First message");
+    expect(secondMessage?.content).toBe("Second message");
+  });
+
+  it("should clear tool tracking state after buzz completes", async () => {
+    setGlobalSdkQuery(
+      createMockSdkQuery([
+        { type: "system", subtype: "init", session_id: "test-session" },
+        {
+          type: "assistant",
+          uuid: "msg-1",
+          message: {
+            content: [
+              {
+                type: "tool_use",
+                id: "tool-orphan",
+                name: "Read",
+                input: { file_path: "/test/file.ts" },
+              },
+            ],
+          },
+        },
+        // Note: No tool_result message - tool is "orphaned"
+        {
+          type: "assistant",
+          uuid: "msg-2",
+          message: { content: [{ type: "text", text: "Done" }] },
+        },
+      ])
+    );
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const toolStartHandler = vi.fn();
+    const toolEndHandler = vi.fn();
+
+    drone.on("tool:start", toolStartHandler);
+    drone.on("tool:end", toolEndHandler);
+
+    await drone.buzz("Read file");
+
+    // Tool started but never ended (no tool_result)
+    expect(toolStartHandler).toHaveBeenCalledOnce();
+    expect(toolEndHandler).not.toHaveBeenCalled();
+
+    // Internal state should still be cleaned up after buzz
+    // We verify this by checking drone is in idle state and can buzz again
+    expect(drone.status).toBe("idle");
+
+    // Should be able to buzz again without issues
+    await drone.buzz("Hello again");
+    expect(drone.status).toBe("idle");
+  });
+
+  it("should emit complete with success:false before throwing on error", async () => {
+    const errorMessage = "SDK Error";
+    // eslint-disable-next-line @typescript-eslint/require-await
+    setGlobalSdkQuery(async function* () {
+      yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+      throw new Error(errorMessage);
+    });
+
+    const drone = new Drone("test-id", { cwd: "/test" });
+    const errorHandler = vi.fn();
+    const completeHandler = vi.fn();
+
+    drone.on("error", errorHandler);
+    drone.on("complete", completeHandler);
+
+    // Buzz should throw
+    await expect(drone.buzz("Hello")).rejects.toThrow(errorMessage);
+
+    // Error event should have been emitted
+    expect(errorHandler).toHaveBeenCalledOnce();
+    expect(errorHandler).toHaveBeenCalledWith(expect.objectContaining({ message: errorMessage }));
+
+    // Complete event should have been emitted with success: false
+    expect(completeHandler).toHaveBeenCalledOnce();
+    const completeEvent = completeHandler.mock.calls[0]?.[0] as {
+      success: boolean;
+      usage: { inputTokens: number; outputTokens: number };
+      durationMs: number;
+      timestamp: Date;
+    };
+    expect(completeEvent.success).toBe(false);
+    expect(completeEvent.timestamp).toBeInstanceOf(Date);
+  });
+
+  it("should support _setSessionIdForResume method", () => {
+    const drone = new Drone("test-id", { cwd: "/test" });
+
+    expect(drone.sessionId).toBeUndefined();
+
+    drone._setSessionIdForResume("resumed-session-123");
+
+    expect(drone.sessionId).toBe("resumed-session-123");
+  });
 });

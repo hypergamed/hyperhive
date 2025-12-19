@@ -55,7 +55,13 @@ export type {
   // Event map types
   ColonyEvents,
   DroneEvents,
+
+  // Utility types
+  TypedEventEmitter,
 } from "./types";
+
+// Utility exports
+export { createTypedEmitter } from "./types";
 
 // Re-export error code type
 export type { ErrorCode } from "./errors";

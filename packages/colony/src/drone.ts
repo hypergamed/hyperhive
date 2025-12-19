@@ -1,4 +1,3 @@
-import { EventEmitter } from "events";
 import type {
   DroneConfig,
   DroneStatus,
@@ -9,17 +8,12 @@ import type {
   ResolvedDroneConfig,
   Model,
   ColonyDefaults,
+  DroneEvents,
+  MessageContext,
 } from "./types";
+import { createTypedEmitter } from "./types";
 import type { SdkMessage } from "./sdk-adapters/types";
 import { getSdkQuery } from "./sdk-adapters/claude-agent-sdk-adapter";
-
-/**
- * Maps Hyperhive model tier to Claude model identifier.
- */
-function mapModelToSdk(model: Model): string {
-  // SDK expects short model names: 'sonnet', 'opus', 'haiku'
-  return model;
-}
 
 /**
  * Generates a unique ID for messages and tool calls.
@@ -45,7 +39,7 @@ function generateId(prefix: string): string {
  * await drone.buzz('Fix the authentication bug');
  * ```
  */
-export class Drone extends EventEmitter {
+export class Drone extends createTypedEmitter<DroneEvents>() {
   readonly id: string;
   readonly cwd: string;
   readonly metadata: Record<string, unknown>;
@@ -89,6 +83,16 @@ export class Drone extends EventEmitter {
       },
       metadata: config.metadata ?? {},
     };
+  }
+
+  /**
+   * Sets the session ID for resuming a previous session.
+   * This is used internally by AIColony.recall().
+   *
+   * @internal
+   */
+  _setSessionIdForResume(sessionId: string): void {
+    this._sessionId = sessionId;
   }
 
   /**
@@ -156,7 +160,7 @@ export class Drone extends EventEmitter {
       const sdkQuery = await getSdkQuery();
 
       const response = sdkQuery(prompt, {
-        model: mapModelToSdk(this._config.model),
+        model: this._config.model,
         cwd: this.cwd,
         systemPrompt: this._config.systemPrompt,
         permissionMode: this._config.permissionMode,
@@ -203,20 +207,9 @@ export class Drone extends EventEmitter {
       const err = error instanceof Error ? error : new Error(String(error));
       this.emit("error", err);
 
-      // Re-throw for fatal errors
-      throw err;
-    } finally {
-      this._abortController = undefined;
-
-      // Reset to idle if not in error state
-      // Use type assertion to work around TypeScript narrowing
-      if ((this._status as DroneStatus) !== "error") {
-        this.setStatus("idle");
-      }
-
-      // Emit complete event
+      // Emit complete event before throwing (with success: false)
       const completeEvent: CompleteEvent = {
-        success,
+        success: false,
         usage: {
           inputTokens: this._totalInputTokens,
           outputTokens: this._totalOutputTokens,
@@ -225,21 +218,68 @@ export class Drone extends EventEmitter {
         timestamp: new Date(),
       };
       this.emit("complete", completeEvent);
+
+      // Re-throw for fatal errors
+      throw err;
+    } finally {
+      // Cleanup resources
+      this._abortController = undefined;
+      this._currentToolStartTime.clear();
+      this._currentToolInputs.clear();
+      this._currentToolNames.clear();
+
+      // Only handle success case here - error case already handled in catch
+      if (success) {
+        this.setStatus("idle");
+
+        // Emit complete event for successful case
+        const completeEvent: CompleteEvent = {
+          success: true,
+          usage: {
+            inputTokens: this._totalInputTokens,
+            outputTokens: this._totalOutputTokens,
+          },
+          durationMs: Date.now() - this._buzzStartTime,
+          timestamp: new Date(),
+        };
+        this.emit("complete", completeEvent);
+      }
+    }
+  }
+
+  /**
+   * Handles message transitions when a new UUID is detected.
+   * Emits the previous message if there was accumulated content.
+   */
+  private handleMessageTransition(uuid: string | undefined, ctx: MessageContext): void {
+    const currentId = ctx.getCurrentMessageId();
+    const isNewMessage = uuid && currentId && uuid !== currentId;
+
+    if (isNewMessage) {
+      const previousContent = ctx.getCurrentMessageContent();
+      if (previousContent && currentId) {
+        const previousMessage: AssistantMessage = {
+          id: currentId,
+          role: "assistant",
+          content: previousContent,
+          timestamp: new Date(),
+        };
+        this._messages.push(previousMessage);
+        this.emit("message", previousMessage);
+      }
+      // Reset for new message
+      ctx.setCurrentMessageContent("");
+      ctx.setCurrentMessageId(uuid);
+    } else if (uuid && !currentId) {
+      // First message - set ID
+      ctx.setCurrentMessageId(uuid);
     }
   }
 
   /**
    * Handles an SDK message and emits appropriate events.
    */
-  private handleSdkMessage(
-    message: SdkMessage,
-    ctx: {
-      getCurrentMessageContent: () => string;
-      setCurrentMessageContent: (content: string) => void;
-      getCurrentMessageId: () => string | undefined;
-      setCurrentMessageId: (id: string) => void;
-    }
-  ): void {
+  private handleSdkMessage(message: SdkMessage, ctx: MessageContext): void {
     switch (message.type) {
       case "system":
         this.handleSystemMessage(message);
@@ -275,43 +315,15 @@ export class Drone extends EventEmitter {
   /**
    * Handles assistant messages (complete messages with content).
    */
-  private handleAssistantMessage(
-    msg: SdkMessage,
-    ctx: {
-      getCurrentMessageContent: () => string;
-      setCurrentMessageContent: (content: string) => void;
-      getCurrentMessageId: () => string | undefined;
-      setCurrentMessageId: (id: string) => void;
-    }
-  ): void {
+  private handleAssistantMessage(msg: SdkMessage, ctx: MessageContext): void {
     const contentBlocks = msg.message?.content;
     if (!contentBlocks) return;
 
-    // Check if this is a new message (different UUID from current)
-    const currentId = ctx.getCurrentMessageId();
-    const isNewMessage = msg.uuid && currentId && msg.uuid !== currentId;
+    // Handle message transition (emit previous message if new UUID)
+    this.handleMessageTransition(msg.uuid, ctx);
 
-    // If new message, emit the previous one and reset tracking
-    if (isNewMessage && msg.uuid) {
-      const previousContent = ctx.getCurrentMessageContent();
-      if (previousContent && currentId) {
-        const previousMessage: AssistantMessage = {
-          id: currentId,
-          role: "assistant",
-          content: previousContent,
-          timestamp: new Date(),
-        };
-        this._messages.push(previousMessage);
-        this.emit("message", previousMessage);
-      }
-      // Reset for new message
-      ctx.setCurrentMessageContent("");
-      ctx.setCurrentMessageId(msg.uuid);
-    } else if (msg.uuid && !currentId) {
-      // First message - set ID
-      ctx.setCurrentMessageId(msg.uuid);
-    } else if (!currentId) {
-      // No UUID available - generate one
+    // Handle case where no UUID is available - generate one
+    if (!ctx.getCurrentMessageId()) {
       ctx.setCurrentMessageId(generateId("msg"));
     }
 
@@ -352,42 +364,12 @@ export class Drone extends EventEmitter {
   /**
    * Handles streaming events (partial content).
    */
-  private handleStreamEvent(
-    msg: SdkMessage,
-    ctx: {
-      getCurrentMessageContent: () => string;
-      setCurrentMessageContent: (content: string) => void;
-      getCurrentMessageId: () => string | undefined;
-      setCurrentMessageId: (id: string) => void;
-    }
-  ): void {
+  private handleStreamEvent(msg: SdkMessage, ctx: MessageContext): void {
     const delta = msg.event?.delta;
     if (!delta) return;
 
-    // Check if this is a new message (different UUID from current)
-    const currentId = ctx.getCurrentMessageId();
-    const isNewMessage = msg.uuid && currentId && msg.uuid !== currentId;
-
-    // If new message, emit the previous one and reset tracking
-    if (isNewMessage && msg.uuid) {
-      const previousContent = ctx.getCurrentMessageContent();
-      if (previousContent && currentId) {
-        const previousMessage: AssistantMessage = {
-          id: currentId,
-          role: "assistant",
-          content: previousContent,
-          timestamp: new Date(),
-        };
-        this._messages.push(previousMessage);
-        this.emit("message", previousMessage);
-      }
-      // Reset for new message
-      ctx.setCurrentMessageContent("");
-      ctx.setCurrentMessageId(msg.uuid);
-    } else if (msg.uuid && !currentId) {
-      // First message - set ID
-      ctx.setCurrentMessageId(msg.uuid);
-    }
+    // Handle message transition (emit previous message if new UUID)
+    this.handleMessageTransition(msg.uuid, ctx);
 
     if (delta.type === "text_delta" && typeof delta.text === "string") {
       this.emit("message:partial", delta.text);
@@ -510,17 +492,4 @@ export class Drone extends EventEmitter {
   clearMessages(): void {
     this._messages.length = 0;
   }
-}
-
-/**
- * Drone event types for typed event handling.
- */
-export interface DroneEvents {
-  message: [message: AssistantMessage];
-  "message:partial": [chunk: string];
-  "tool:start": [data: ToolStartEvent];
-  "tool:end": [data: ToolEndEvent];
-  status: [status: DroneStatus];
-  complete: [data: CompleteEvent];
-  error: [error: Error];
 }
