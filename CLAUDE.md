@@ -98,3 +98,12 @@ Tests use Vitest with mock SDK responses via `createMockSdkQuery()` and `setGlob
 - ESLint with `typescript-eslint` strict + stylistic configs
 - Uses Prettier for formatting
 - Conventional commits: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`
+
+## Linear Project Management
+
+This repository is tracked in Linear under:
+
+- **Project**: Hyperhive OSL
+- **Team**: Hypergamed
+
+When working with Linear issues for this repository, always filter by and create issues within the "Hyperhive OSL" project in the Hypergamed team.

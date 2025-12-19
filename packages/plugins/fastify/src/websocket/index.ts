@@ -1,1 +1,1 @@
-export { registerWebSocket, registerWebSocketRoute } from "./handler.js";
+export { droneWebSocketPlugin } from "./plugin.js";

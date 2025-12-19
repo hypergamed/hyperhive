@@ -1,7 +1,7 @@
-import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import type { FastifyPluginAsync, FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import fp from "fastify-plugin";
 import type { WebSocket } from "ws";
 import type {
-  AIColony,
   Drone,
   DroneStatus,
   AssistantMessage,
@@ -11,101 +11,19 @@ import type {
   CompleteEvent,
 } from "@hyperhive/colony";
 import type {
-  WebSocketOptions,
+  WebSocketPluginOptions,
   PluginHooks,
   ClientMessage,
   ServerMessage,
   DroneIdParams,
   HookContext,
 } from "../types.js";
+import { getColony, createContext, normalizePrefix } from "../helpers/index.js";
 
 /**
- * Register the @fastify/websocket plugin.
+ * Event handler function type.
  */
-export async function registerWebSocket(
-  fastify: FastifyInstance,
-  options: WebSocketOptions
-): Promise<void> {
-  const websocketPlugin = await import("@fastify/websocket");
-  await fastify.register(websocketPlugin.default, {
-    options: {
-      maxPayload: options.maxPayload ?? 1048576,
-    },
-  });
-}
-
-/**
- * Register WebSocket route for drone streaming.
- */
-export function registerWebSocketRoute(
-  fastify: FastifyInstance,
-  prefix: string,
-  hooks: PluginHooks
-): void {
-  const getColony = (): AIColony => {
-    return (fastify as unknown as { colony: AIColony }).colony;
-  };
-
-  // GET /drones/:id/ws - WebSocket connection for real-time streaming
-  fastify.get<{ Params: DroneIdParams }>(
-    `${prefix}/:id/ws`,
-    { websocket: true },
-    (socket: WebSocket, request: FastifyRequest<{ Params: DroneIdParams }>) => {
-      const colony = getColony();
-      const drone = colony.getDrone(request.params.id);
-
-      if (!drone) {
-        sendMessage(socket, {
-          type: "error",
-          error: "Drone not found",
-          code: "NOT_FOUND",
-        });
-        socket.close(4404, "Drone not found");
-        return;
-      }
-
-      // Create a mock context for hooks (WebSocket has no reply)
-      const context: HookContext = {
-        request,
-        reply: undefined as unknown as FastifyReply,
-      };
-
-      // Send initial connected message
-      sendMessage(socket, {
-        type: "connected",
-        droneId: drone.id,
-        sessionId: drone.sessionId,
-      });
-
-      // Map to track pending tool input events for responding
-      const pendingInputs = new Map<string, ToolInputEvent>();
-
-      // Set up drone event listeners
-      const eventHandlers = setupDroneEventHandlers(socket, drone, hooks, context, pendingInputs);
-
-      // Handle incoming messages
-      socket.on("message", (data: Buffer) => {
-        handleClientMessage(socket, drone, data, hooks, context, pendingInputs).catch(
-          (error: unknown) => {
-            fastify.log.error(error, "WebSocket message handling error");
-          }
-        );
-      });
-
-      // Clean up on close
-      socket.on("close", () => {
-        cleanupEventHandlers(drone, eventHandlers);
-        pendingInputs.clear();
-      });
-
-      socket.on("error", (error) => {
-        fastify.log.error(error, "WebSocket error");
-        cleanupEventHandlers(drone, eventHandlers);
-        pendingInputs.clear();
-      });
-    }
-  );
-}
+type EventHandler = (...args: unknown[]) => void | Promise<void>;
 
 /**
  * Helper to send typed messages via WebSocket.
@@ -115,11 +33,6 @@ function sendMessage(socket: WebSocket, message: ServerMessage): void {
     socket.send(JSON.stringify(message));
   }
 }
-
-/**
- * Event handler function type.
- */
-type EventHandler = (...args: unknown[]) => void | Promise<void>;
 
 /**
  * Set up event handlers for drone.
@@ -365,3 +278,94 @@ async function handleClientMessage(
     }
   }
 }
+
+/**
+ * Drone WebSocket plugin implementation.
+ *
+ * Provides WebSocket endpoint for real-time drone streaming.
+ *
+ * Routes:
+ * - GET /:id/ws - WebSocket upgrade for drone streaming
+ */
+const droneWebSocketPluginImpl: FastifyPluginAsync<WebSocketPluginOptions> = async (
+  fastify: FastifyInstance,
+  options: WebSocketPluginOptions
+): Promise<void> => {
+  const { prefix, hooks = {}, decoratorName, maxPayload = 1048576 } = options;
+  const normalizedPrefix = normalizePrefix(prefix);
+
+  // Register @fastify/websocket plugin
+  const websocketPlugin = await import("@fastify/websocket");
+  await fastify.register(websocketPlugin.default, {
+    options: {
+      maxPayload,
+    },
+  });
+
+  // GET /:id/ws - WebSocket connection for real-time streaming
+  fastify.get<{ Params: DroneIdParams }>(
+    `${normalizedPrefix}/:id/ws`,
+    { websocket: true },
+    (socket: WebSocket, request: FastifyRequest<{ Params: DroneIdParams }>) => {
+      const colony = getColony(fastify, decoratorName);
+      const drone = colony.getDrone(request.params.id);
+
+      if (!drone) {
+        sendMessage(socket, {
+          type: "error",
+          error: "Drone not found",
+          code: "NOT_FOUND",
+        });
+        socket.close(4404, "Drone not found");
+        return;
+      }
+
+      // Create a mock context for hooks (WebSocket has no reply)
+      const context: HookContext = createContext(request, undefined as unknown as FastifyReply);
+
+      // Send initial connected message
+      sendMessage(socket, {
+        type: "connected",
+        droneId: drone.id,
+        sessionId: drone.sessionId,
+      });
+
+      // Map to track pending tool input events for responding
+      const pendingInputs = new Map<string, ToolInputEvent>();
+
+      // Set up drone event listeners
+      const eventHandlers = setupDroneEventHandlers(socket, drone, hooks, context, pendingInputs);
+
+      // Handle incoming messages
+      socket.on("message", (data: Buffer) => {
+        handleClientMessage(socket, drone, data, hooks, context, pendingInputs).catch(
+          (error: unknown) => {
+            fastify.log.error(error, "WebSocket message handling error");
+          }
+        );
+      });
+
+      // Clean up on close
+      socket.on("close", () => {
+        cleanupEventHandlers(drone, eventHandlers);
+        pendingInputs.clear();
+      });
+
+      socket.on("error", (error) => {
+        fastify.log.error(error, "WebSocket error");
+        cleanupEventHandlers(drone, eventHandlers);
+        pendingInputs.clear();
+      });
+    }
+  );
+};
+
+/**
+ * Drone WebSocket plugin - provides real-time streaming for drone operations.
+ *
+ * Must be registered after hyperhiveCorePlugin.
+ */
+export const droneWebSocketPlugin = fp(droneWebSocketPluginImpl, {
+  fastify: "5.x",
+  name: "@hyperhive/plugin-fastify/websocket",
+});

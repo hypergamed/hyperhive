@@ -1,435 +1,360 @@
 # @hyperhive/plugin-fastify
 
-Fastify plugin for Hyperhive - integrates the AIColony controller with Fastify applications, providing auto-registered REST routes, WebSocket streaming, and lifecycle hooks.
+A modular Fastify integration for Hyperhive that exposes the AIColony controller through composable HTTP plugins. This package allows you to build web APIs and real-time interfaces for AI agent orchestration, with full control over which features you include in your application.
 
-## Features
+## Overview
 
-- **Auto-registered REST API** - Full CRUD operations for drones with configurable prefix
-- **WebSocket Streaming** - Real-time streaming via `@fastify/websocket`
-- **Lifecycle Hooks** - Hook into drone events with HTTP request context
-- **Hive & Queue Access** - Full access to hive management and task queue via decorator
-- **Bring Your Own Auth** - Add preValidation hooks for authentication
+Hyperhive uses bee-inspired naming conventions throughout its architecture. The core abstraction is the **AIColony**, which manages multiple **Drones** (autonomous AI agents). Each drone can process prompts through its `buzz()` method, executing tasks and using tools autonomously.
 
-## Table of Contents
+This Fastify plugin package extends these concepts to HTTP, providing REST endpoints, WebSocket streaming, and polling-based alternatives for building web applications that interact with AI agents.
 
-- [Installation](#installation)
-- [Quick Start](#quick-start)
-- [REST API Routes](#rest-api-routes)
-- [WebSocket Protocol](#websocket-protocol)
-- [Hive & Queue Access](#hive--queue-access)
-- [Plugin Options](#plugin-options)
-- [Lifecycle Hooks](#lifecycle-hooks)
-- [Manual API Access](#manual-api-access)
-- [TypeScript](#typescript)
+## Key Concepts
 
-## Installation
+### Modular Plugin Architecture
 
-```bash
-npm install @hyperhive/plugin-fastify @hyperhive/colony fastify
-# or
-pnpm add @hyperhive/plugin-fastify @hyperhive/colony fastify
-```
+Unlike monolithic plugins that force you to include everything, this package follows Fastify's composable plugin pattern. You explicitly register only the plugins you need, giving you complete control over your application's feature set and attack surface.
 
-**Requirements:**
+The **core plugin** must always be registered first—it creates the AIColony instance and attaches it to your Fastify server. After that, you can add any combination of route plugins based on your requirements.
 
-- Node.js 22+
-- `ANTHROPIC_API_KEY` environment variable
+### Communication Patterns
 
-## Quick Start
+The package supports three distinct patterns for client-server communication:
 
-```typescript
-import Fastify from "fastify";
-import { hyperhivePlugin } from "@hyperhive/plugin-fastify";
+**Synchronous REST** is the simplest approach. When a client sends a prompt via the buzz endpoint, the server processes it completely before responding. This works well for short tasks but can cause timeout issues with long-running operations.
 
-const app = Fastify();
+**WebSocket Streaming** provides real-time, bidirectional communication. Clients receive events as they happen—partial message chunks, tool execution updates, and completion notifications. This is ideal for interactive applications where users need immediate feedback.
 
-// Add your own auth hook
-app.addHook("preValidation", async (request, reply) => {
-  if (!isAuthenticated(request)) {
-    return reply.code(401).send({ error: "Unauthorized" });
-  }
-});
+**Polling** offers an alternative for environments where WebSockets aren't available or practical. The client initiates an async operation, then periodically checks for status updates and accumulated events. This pattern works well with serverless platforms, load balancers that don't support WebSockets, or mobile applications with intermittent connectivity.
 
-await app.register(hyperhivePlugin, {
-  routePrefix: "/api/v1/drones",
-  defaults: { model: "sonnet" },
-  hooks: {
-    onDroneHatched: (drone) => console.log(`Created: ${drone.id}`),
-    onComplete: (drone, result) => trackUsage(result.usage),
-  },
-});
+### Hives and Worktrees
 
-await app.listen({ port: 3000 });
-// REST routes available at /api/v1/drones/*
-// WebSocket at ws://localhost:3000/api/v1/drones/:id/ws
-```
-
-## REST API Routes
-
-| Method | Path                     | Description                            |
-| ------ | ------------------------ | -------------------------------------- |
-| POST   | `{prefix}`               | Create a new drone                     |
-| GET    | `{prefix}`               | List all drones                        |
-| GET    | `{prefix}/history`       | Get colony-wide history (all drones)   |
-| GET    | `{prefix}/:id`           | Get drone info                         |
-| GET    | `{prefix}/:id/history`   | Get conversation history for one drone |
-| DELETE | `{prefix}/:id`           | Retire a drone                         |
-| POST   | `{prefix}/:id/buzz`      | Send prompt (waits for completion)     |
-| POST   | `{prefix}/:id/interrupt` | Interrupt current operation            |
-| GET    | `{prefix}/:id/ws`        | WebSocket upgrade for real-time events |
-
-Default prefix: `/api/drones`
-
-### Create Drone
-
-```bash
-curl -X POST http://localhost:3000/api/drones \
-  -H "Content-Type: application/json" \
-  -d '{"cwd": "/project", "model": "sonnet"}'
-```
-
-### Send Prompt (REST)
-
-```bash
-curl -X POST http://localhost:3000/api/drones/{id}/buzz \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "What files are in this directory?"}'
-```
-
-### Get History
-
-Retrieve conversation history with optional filtering and pagination.
-
-```bash
-# Get all history
-curl http://localhost:3000/api/drones/{id}/history
-
-# Filter by type (user, assistant, tool, tool_input)
-curl "http://localhost:3000/api/drones/{id}/history?types=user,assistant"
-
-# With pagination
-curl "http://localhost:3000/api/drones/{id}/history?limit=50&offset=0"
-```
-
-**Query Parameters:**
-
-| Parameter | Type   | Description                                                     |
-| --------- | ------ | --------------------------------------------------------------- |
-| `types`   | string | Comma-separated list: `user`, `assistant`, `tool`, `tool_input` |
-| `limit`   | number | Maximum number of items to return                               |
-| `offset`  | number | Number of items to skip                                         |
-
-**Response:**
-
-```typescript
-{
-  items: HistoryItem[];  // Array of history items
-  total: number;         // Total count (before pagination)
-}
-```
-
-### Get Colony-Wide History
-
-```bash
-# Get all history (newest first)
-curl http://localhost:3000/api/drones/history
-
-# Filter by specific drones
-curl "http://localhost:3000/api/drones/history?droneIds=drone_1,drone_2"
-
-# With pagination and sort order
-curl "http://localhost:3000/api/drones/history?limit=50&sortOrder=desc"
-```
-
-## WebSocket Protocol
-
-Connect to `ws://localhost:3000/api/drones/:id/ws` for real-time streaming.
-
-### Client to Server Messages
-
-```typescript
-// Send a prompt
-{ type: "buzz", content: "Your prompt here" }
-
-// Interrupt current operation
-{ type: "interrupt" }
-
-// Respond to interactive tool input
-{ type: "tool:respond", id: "event_id", data: { answers: { "Question?": "Answer" } } }
-
-// Skip interactive tool input
-{ type: "tool:skip", id: "event_id", reason: "User cancelled" }
-
-// Keep-alive ping
-{ type: "ping" }
-```
-
-### Server to Client Messages
-
-```typescript
-// Initial connection
-{ type: "connected", droneId: string, sessionId: string }
-
-// Streaming content chunk
-{ type: "message:partial", chunk: string }
-
-// Complete message
-{ type: "message", data: AssistantMessage }
-
-// Tool execution started
-{ type: "tool:start", data: { id, tool, input } }
-
-// Tool execution completed
-{ type: "tool:end", data: { id, tool, result, isError, durationMs } }
-
-// Interactive tool requesting user input
-{ type: "tool:input", data: { id, toolId, tool, input, timeoutMs? } }
-
-// Status change
-{ type: "status", status: "idle" | "thinking" | "tool_running" | "awaiting_input" | "error" }
-
-// Buzz completed
-{ type: "complete", data: { success, usage, durationMs } }
-
-// Error occurred
-{ type: "error", error: string, code?: string }
-
-// Operation interrupted
-{ type: "interrupted" }
-
-// Pong response
-{ type: "pong" }
-```
-
-### Interactive Tools via WebSocket
-
-When a drone uses an interactive tool (like `AskUserQuestion`), the server sends a `tool:input` message. The client must respond with either `tool:respond` or `tool:skip`.
-
-```typescript
-// 1. Server sends tool:input
-{
-  type: "tool:input",
-  data: {
-    id: "input_abc123",
-    toolId: "tool_xyz789",
-    tool: "AskUserQuestion",
-    input: {
-      questions: [
-        {
-          question: "Which database do you want to use?",
-          header: "Database",
-          options: [
-            { label: "PostgreSQL", description: "Relational database" },
-            { label: "MongoDB", description: "Document database" }
-          ],
-          multiSelect: false
-        }
-      ]
-    },
-    timeoutMs: 60000
-  }
-}
-
-// 2. Client responds
-{ type: "tool:respond", id: "input_abc123", data: { answers: { "Which database?": "PostgreSQL" } } }
-```
-
-## Hive & Queue Access
-
-The full Hive and TaskQueue functionality from `@hyperhive/colony` is accessible via the `app.colony` decorator.
-
-### Hive Management
-
-```typescript
-import Fastify from "fastify";
-import { hyperhivePlugin } from "@hyperhive/plugin-fastify";
-
-const app = Fastify();
-await app.register(hyperhivePlugin);
-
-// Register a hive
-const hive = app.colony.registerHive({
-  id: "my-project",
-  name: "My Project",
-  repositories: [{ name: "main", path: "/code/project", defaultBranch: "main" }],
-  cleanupPolicy: "auto",
-});
-
-// Hatch drone in hive (creates worktree automatically)
-app.post("/api/hive/:hiveId/drone", async (request) => {
-  const { hiveId } = request.params as { hiveId: string };
-  const { branch, prompt } = request.body as { branch: string; prompt: string };
-
-  const drone = await app.colony.hatchInHive(
-    hiveId,
-    { repositoryName: "main", newBranch: branch },
-    { model: "sonnet" }
-  );
-
-  await drone.buzz(prompt);
-  return { droneId: drone.id, worktreeId: drone.worktreeId };
-});
-
-// List hives
-app.get("/api/hives", async () => {
-  return app.colony.listHives();
-});
-
-// List worktrees for a hive
-app.get("/api/hive/:hiveId/worktrees", async (request) => {
-  const { hiveId } = request.params as { hiveId: string };
-  return app.colony.listWorktrees(hiveId);
-});
-```
+For applications where multiple AI agents need to work on code simultaneously, the **Hive** system provides Git worktree isolation. A hive represents a collection of repositories, and each drone spawned within a hive gets its own worktree—a separate working directory with an independent branch. This prevents agents from interfering with each other's work while allowing them to operate on the same codebase in parallel.
 
 ### Task Queue
 
+When you need to process more tasks than you have available drone capacity, the **Task Queue** provides priority-based scheduling. Tasks wait in the queue until a drone becomes available to process them, with higher-priority tasks processed first.
+
+## Installation
+
+The package requires Node.js 22 or later and depends on both Fastify 5.x and the core Hyperhive colony package.
+
+```bash
+pnpm add @hyperhive/plugin-fastify @hyperhive/colony fastify
+```
+
+You'll also need an Anthropic API key, which can be set via the `ANTHROPIC_API_KEY` environment variable or passed directly to the core plugin.
+
+## Getting Started
+
+Every application starts by registering the core plugin, which creates the AIColony instance. From there, you add route plugins based on what functionality you need.
+
+For a minimal REST API that allows creating drones and sending prompts:
+
 ```typescript
-// Enqueue a task (when worktree is busy)
-app.post("/api/hive/:hiveId/queue", async (request) => {
-  const { hiveId } = request.params as { hiveId: string };
-  const { branch, prompt, priority } = request.body as {
-    branch: string;
-    prompt: string;
-    priority?: number;
-  };
+import Fastify from "fastify";
+import { hyperhiveCorePlugin, droneRoutesPlugin } from "@hyperhive/plugin-fastify";
 
-  const taskId = await app.colony.enqueueTask({
-    hiveId,
-    repositoryName: "main",
-    worktreeConfig: { repositoryName: "main", newBranch: branch },
-    droneConfig: { model: "sonnet" },
-    prompt,
-    priority,
-  });
+const app = Fastify();
 
-  return { taskId };
+await app.register(hyperhiveCorePlugin, {
+  apiKey: process.env.ANTHROPIC_API_KEY,
+  defaults: { model: "sonnet" },
 });
 
-// Get queued tasks
-app.get("/api/hive/:hiveId/queue", async (request) => {
-  const { hiveId } = request.params as { hiveId: string };
-  return app.colony.getQueuedTasks(hiveId);
+await app.register(droneRoutesPlugin, { prefix: "/api/drones" });
+
+await app.listen({ port: 3000 });
+```
+
+To add real-time streaming capabilities, include the WebSocket plugin with the same prefix:
+
+```typescript
+import { droneWebSocketPlugin } from "@hyperhive/plugin-fastify";
+
+await app.register(droneWebSocketPlugin, { prefix: "/api/drones" });
+```
+
+For a full-featured deployment with hive management and task queuing:
+
+```typescript
+import {
+  hyperhiveCorePlugin,
+  droneRoutesPlugin,
+  droneWebSocketPlugin,
+  hiveRoutesPlugin,
+  queueRoutesPlugin,
+} from "@hyperhive/plugin-fastify";
+
+await app.register(hyperhiveCorePlugin, { apiKey: "..." });
+await app.register(droneRoutesPlugin, { prefix: "/api/drones" });
+await app.register(droneWebSocketPlugin, { prefix: "/api/drones" });
+await app.register(hiveRoutesPlugin, { prefix: "/api/hives" });
+await app.register(queueRoutesPlugin, { prefix: "/api/queue" });
+```
+
+## Available Plugins
+
+### Core Plugin (`hyperhiveCorePlugin`)
+
+The foundation of your Hyperhive integration. This plugin decorates your Fastify server with an AIColony instance, making it available to all subsequent plugins and your own route handlers.
+
+The core plugin doesn't register any routes—it only sets up the colony. This separation allows you to use the colony directly in custom routes without exposing any built-in endpoints.
+
+The plugin supports two configuration patterns:
+
+**Bring your own colony** gives you complete control over the AIColony configuration. Create the colony yourself with any custom history stores, worktree managers, task queues, or lifecycle hooks, then pass it directly to the plugin. This approach is ideal when you need features like database-backed history persistence, custom Redis-based queuing, or colony-level event hooks.
+
+```typescript
+import { AIColony } from "@hyperhive/colony";
+import { hyperhiveCorePlugin } from "@hyperhive/plugin-fastify";
+
+const colony = new AIColony({
+  defaults: { model: "sonnet" },
+  historyStore: new PostgresHistoryStore(db),
+  taskQueue: new RedisTaskQueue(redis),
+  hooks: {
+    onDroneHatched: (drone) => metrics.increment("drones.created"),
+  },
 });
 
-// Cancel a queued task
-app.delete("/api/queue/:taskId", async (request) => {
-  const { taskId } = request.params as { taskId: string };
-  const cancelled = await app.colony.cancelQueuedTask(taskId);
-  return { cancelled };
+await app.register(hyperhiveCorePlugin, { colony });
+```
+
+**Plugin-managed colony** is simpler for basic setups. Pass configuration options directly and let the plugin create the AIColony internally. Note that colony-level hooks are not available in this mode—use the route plugin hooks instead for HTTP-level lifecycle events.
+
+```typescript
+await app.register(hyperhiveCorePlugin, {
+  apiKey: process.env.ANTHROPIC_API_KEY,
+  defaults: { model: "sonnet" },
 });
 ```
 
-### Colony Events
+#### Options (Bring Your Own Colony)
 
-Subscribe to colony-wide events for real-time updates:
+| Option          | Type       | Default    | Description                                                           |
+| --------------- | ---------- | ---------- | --------------------------------------------------------------------- |
+| `colony`        | `AIColony` | (required) | Pre-configured AIColony instance with full control over all features. |
+| `decoratorName` | `string`   | `"colony"` | The property name used to attach the colony to Fastify.               |
 
-```typescript
-// Hive events
-app.colony.on("hive:registered", (hive) => {
-  console.log(`Hive registered: ${hive.id}`);
-});
+#### Options (Plugin-Managed Colony)
 
-app.colony.on("hive:removed", (hiveId) => {
-  console.log(`Hive removed: ${hiveId}`);
-});
+| Option            | Type                              | Default    | Description                                                                                                  |
+| ----------------- | --------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------ |
+| `apiKey`          | `string`                          | —          | Anthropic API key. Sets `process.env.ANTHROPIC_API_KEY` if provided.                                         |
+| `decoratorName`   | `string`                          | `"colony"` | The property name used to attach the colony to Fastify.                                                      |
+| `defaults`        | `ColonyDefaults`                  | —          | Default configuration applied to all drones. Includes model selection, system prompts, and permission modes. |
+| `agents`          | `Record<string, AgentDefinition>` | —          | Custom agents available to all drones for specialized tasks.                                                 |
+| `historyStore`    | `HistoryStore`                    | —          | Custom implementation for persisting conversation history. Uses in-memory storage by default.                |
+| `worktreeManager` | `WorktreeManager`                 | —          | Custom worktree manager for git operations.                                                                  |
+| `taskQueue`       | `TaskQueue`                       | —          | Custom task queue implementation for managing pending work.                                                  |
 
-// Worktree events
-app.colony.on("worktree:created", (worktree) => {
-  console.log(`Worktree created: ${worktree.id} in ${worktree.path}`);
-});
+### Drone Routes Plugin (`droneRoutesPlugin`)
 
-app.colony.on("worktree:removed", (worktreeId, hiveId) => {
-  console.log(`Worktree removed: ${worktreeId} from hive ${hiveId}`);
-});
+Provides REST endpoints for the complete drone lifecycle: creating drones, listing them, retrieving individual drone information, retiring drones, and sending prompts.
 
-// Queue events
-app.colony.on("task:queued", (task) => {
-  console.log(`Task queued: ${task.id} with priority ${task.priority}`);
-});
+The buzz endpoint (`POST /:id/buzz`) is synchronous—it waits for the drone to complete processing before returning. This makes it simple to use but unsuitable for long-running operations. For async behavior, use either the WebSocket or polling plugins.
 
-app.colony.on("task:dequeued", (taskId, hiveId) => {
-  console.log(`Task dequeued: ${taskId} from hive ${hiveId}`);
-});
-```
+This plugin also exposes history endpoints for retrieving past interactions, both for individual drones and across the entire colony.
 
-## Plugin Options
+| Option          | Type          | Default    | Description                                            |
+| --------------- | ------------- | ---------- | ------------------------------------------------------ |
+| `prefix`        | `string`      | (required) | URL prefix for all routes.                             |
+| `hooks`         | `PluginHooks` | —          | Lifecycle callbacks triggered during drone operations. |
+| `decoratorName` | `string`      | `"colony"` | Must match the core plugin's decorator name.           |
 
-| Option            | Type               | Default             | Description                          |
-| ----------------- | ------------------ | ------------------- | ------------------------------------ | ----------------------------------- |
-| `decoratorName`   | `string`           | `"colony"`          | Name for Fastify decorator           |
-| `routePrefix`     | `string`           | `"/api/drones"`     | Route prefix for all endpoints       |
-| `registerRoutes`  | `boolean`          | `true`              | Auto-register REST routes            |
-| `websocket`       | `WebSocketOptions` | `{ enabled: true }` | WebSocket configuration              |
-| `defaults`        | `ColonyDefaults`   | -                   | Default configuration for all drones |
-| `hooks`           | `PluginHooks`      | -                   | Lifecycle hooks                      |
-| `historyStore`    | `HistoryStore`     | -                   | Custom history store                 |
-| `worktreeManager` | `WorktreeManager`  | -                   | Custom worktree manager              |
-| `taskQueue`       | `TaskQueue         | null`               | -                                    | Custom task queue (null = disabled) |
+### WebSocket Plugin (`droneWebSocketPlugin`)
 
-### WebSocket Options
+Adds a WebSocket endpoint for real-time, bidirectional communication with drones. Clients connect to a specific drone and receive streaming events as the AI processes prompts.
 
-| Option       | Type      | Default   | Description                    |
-| ------------ | --------- | --------- | ------------------------------ |
-| `enabled`    | `boolean` | `true`    | Enable WebSocket support       |
-| `maxPayload` | `number`  | `1048576` | Max payload size (1MB default) |
+The WebSocket connection supports sending prompts, interrupting operations, and responding to interactive tool requests. Events flow back in real-time, including partial message chunks for immediate display, tool execution notifications, and completion signals.
+
+This plugin requires `@fastify/websocket`, which it will attempt to register automatically if not already present.
+
+| Option          | Type          | Default    | Description                                                      |
+| --------------- | ------------- | ---------- | ---------------------------------------------------------------- |
+| `prefix`        | `string`      | (required) | URL prefix. The WebSocket endpoint will be at `{prefix}/:id/ws`. |
+| `hooks`         | `PluginHooks` | —          | Lifecycle callbacks for WebSocket operations.                    |
+| `maxPayload`    | `number`      | `1048576`  | Maximum message size in bytes (default 1MB).                     |
+| `decoratorName` | `string`      | `"colony"` | Must match the core plugin's decorator name.                     |
+
+### Polling Plugin (`dronePollingPlugin`)
+
+An alternative to WebSockets for environments where persistent connections aren't practical. Instead of maintaining an open connection, clients start an async operation and then poll for updates.
+
+The plugin maintains an in-memory state manager that tracks active operations, accumulates events, and caches completed results. Clients consume events as they poll, receiving only new events each time. This pattern works well with load balancers, serverless functions, and clients with unreliable network connections.
+
+Interactive tool inputs are also supported through dedicated endpoints where clients can check for pending inputs and submit responses.
+
+| Option                 | Type          | Default    | Description                                                                                                 |
+| ---------------------- | ------------- | ---------- | ----------------------------------------------------------------------------------------------------------- |
+| `prefix`               | `string`      | (required) | URL prefix for polling routes.                                                                              |
+| `hooks`                | `PluginHooks` | —          | Lifecycle callbacks.                                                                                        |
+| `operationRetentionMs` | `number`      | `300000`   | How long completed operations remain accessible (5 minutes by default).                                     |
+| `maxTrackedOperations` | `number`      | `1000`     | Maximum concurrent operations to track. Oldest completed operations are evicted when this limit is reached. |
+| `decoratorName`        | `string`      | `"colony"` | Must match the core plugin's decorator name.                                                                |
+
+### Hive Routes Plugin (`hiveRoutesPlugin`)
+
+Exposes endpoints for managing hives and their associated worktrees. A hive groups one or more Git repositories and provides isolated worktrees for drones to work in.
+
+When you hatch a drone within a hive, the system automatically creates a new worktree in the specified repository, giving that drone an isolated environment. Multiple drones can work on the same repository simultaneously without interfering with each other's changes.
+
+This plugin is essential for applications where AI agents perform code modifications, enabling parallel development workflows.
+
+| Option          | Type          | Default    | Description                                       |
+| --------------- | ------------- | ---------- | ------------------------------------------------- |
+| `prefix`        | `string`      | (required) | URL prefix for hive routes.                       |
+| `hooks`         | `PluginHooks` | —          | Callbacks for hive and worktree lifecycle events. |
+| `decoratorName` | `string`      | `"colony"` | Must match the core plugin's decorator name.      |
+
+### Queue Routes Plugin (`queueRoutesPlugin`)
+
+Provides endpoints for managing the task queue. Tasks are configurations for future drone operations—they specify which hive and repository to use, the prompt to execute, and optional priority and metadata.
+
+When capacity is available, queued tasks are automatically processed. Higher-priority tasks are handled first. This is useful for batch processing, background jobs, or scenarios where you receive more work than you can process immediately.
+
+The queue requires a hive to be configured, as tasks are processed within hive worktrees.
+
+| Option          | Type          | Default    | Description                                  |
+| --------------- | ------------- | ---------- | -------------------------------------------- |
+| `prefix`        | `string`      | (required) | URL prefix for queue routes.                 |
+| `hooks`         | `PluginHooks` | —          | Callbacks for task lifecycle events.         |
+| `decoratorName` | `string`      | `"colony"` | Must match the core plugin's decorator name. |
+
+## REST API Reference
+
+### Drone Endpoints
+
+| Method   | Path                     | Description                                                                                   |
+| -------- | ------------------------ | --------------------------------------------------------------------------------------------- |
+| `POST`   | `{prefix}`               | Create a new drone with specified configuration.                                              |
+| `GET`    | `{prefix}`               | List all active drones.                                                                       |
+| `GET`    | `{prefix}/history`       | Retrieve colony-wide conversation history with pagination and filtering.                      |
+| `GET`    | `{prefix}/:id`           | Get detailed information about a specific drone.                                              |
+| `GET`    | `{prefix}/:id/history`   | Get conversation history for a specific drone.                                                |
+| `DELETE` | `{prefix}/:id`           | Retire a drone, freeing its resources.                                                        |
+| `POST`   | `{prefix}/:id/buzz`      | Send a prompt and wait for completion. Returns the full response with tool execution details. |
+| `POST`   | `{prefix}/:id/interrupt` | Interrupt any ongoing operation on the drone.                                                 |
+
+### Hive Endpoints
+
+| Method   | Path                         | Description                                                       |
+| -------- | ---------------------------- | ----------------------------------------------------------------- |
+| `POST`   | `{prefix}`                   | Register a new hive with repository configurations.               |
+| `GET`    | `{prefix}`                   | List all registered hives.                                        |
+| `GET`    | `{prefix}/:hiveId`           | Get detailed information about a hive.                            |
+| `DELETE` | `{prefix}/:hiveId`           | Remove a hive and optionally clean up its worktrees.              |
+| `GET`    | `{prefix}/:hiveId/worktrees` | List all worktrees associated with a hive.                        |
+| `POST`   | `{prefix}/:hiveId/drones`    | Hatch a new drone within the hive, creating an isolated worktree. |
+
+### Queue Endpoints
+
+| Method   | Path               | Description                                                   |
+| -------- | ------------------ | ------------------------------------------------------------- |
+| `GET`    | `{prefix}`         | List all queued tasks, optionally filtered by hive.           |
+| `GET`    | `{prefix}/info`    | Get queue statistics including pending and processing counts. |
+| `POST`   | `{prefix}`         | Enqueue a new task for future processing.                     |
+| `GET`    | `{prefix}/:taskId` | Get information about a specific queued task.                 |
+| `DELETE` | `{prefix}/:taskId` | Cancel a queued task before it starts processing.             |
+
+### Polling Endpoints
+
+| Method | Path                                     | Description                                                          |
+| ------ | ---------------------------------------- | -------------------------------------------------------------------- |
+| `POST` | `{prefix}/:id/buzz/start`                | Start an async buzz operation. Returns an operation ID for tracking. |
+| `GET`  | `{prefix}/:id/buzz/status`               | Poll for operation status and consume accumulated events.            |
+| `GET`  | `{prefix}/:id/tools/pending`             | List any interactive tool inputs waiting for responses.              |
+| `POST` | `{prefix}/:id/tools/:toolCallId/respond` | Submit a response to a pending tool input.                           |
+| `POST` | `{prefix}/:id/tools/:toolCallId/skip`    | Skip a pending tool input, optionally providing a reason.            |
+
+## WebSocket Communication
+
+The WebSocket endpoint provides real-time, bidirectional communication for applications that need immediate feedback during AI operations.
+
+### Connection
+
+Connect to `ws://{host}{prefix}/:id/ws` where `:id` is the drone ID. Upon successful connection, you'll receive a `connected` message containing the drone and session identifiers.
+
+### Client Messages
+
+Clients can send the following message types:
+
+- **buzz**: Send a prompt for the drone to process. Only one buzz can be active at a time.
+- **interrupt**: Cancel any ongoing operation.
+- **tool:respond**: Submit a response to an interactive tool input, including the tool call ID and result object.
+- **tool:skip**: Decline to respond to a tool input, optionally providing a reason.
+- **ping**: Keep the connection alive. The server responds with a pong.
+
+### Server Events
+
+The server emits events as the drone processes prompts:
+
+- **connected**: Initial connection acknowledgment with drone and session IDs.
+- **message:partial**: Streaming text chunks as the AI generates its response.
+- **message**: The complete assistant message once fully generated.
+- **tool:start**: Notification that a tool is beginning execution, including tool name and input parameters.
+- **tool:end**: Tool execution completed, including the result and duration.
+- **tool:input**: An interactive tool requires user input before continuing.
+- **status**: Drone status changes (idle, buzzing, etc.).
+- **complete**: The entire operation finished successfully, including token usage and total duration.
+- **error**: An error occurred during processing.
+- **interrupted**: The operation was cancelled via interrupt.
+- **pong**: Response to client ping messages.
+
+## Polling Pattern
+
+For environments where WebSockets aren't practical, the polling plugin provides an async alternative. The flow is:
+
+1. Start an operation by posting to the buzz/start endpoint, receiving an operation ID.
+2. Periodically poll the status endpoint to check progress and retrieve accumulated events.
+3. Process the events array from each poll response—these are new events since your last poll.
+4. If the status indicates `awaiting_input`, check the pending tools endpoint and submit responses as needed.
+5. Continue polling until status is `completed` or `failed`.
+
+The polling plugin manages operation state in memory, accumulating events between polls. Each poll consumes the pending events, so subsequent polls only return new events. Completed operations are retained for a configurable period to allow clients to retrieve final results.
 
 ## Lifecycle Hooks
 
-All hooks receive the HTTP request context, enabling auth-aware operations:
+All route plugins accept a `hooks` option for observing and reacting to events. Hooks receive the relevant entity (drone, hive, task) along with a context object containing the HTTP request and reply.
 
-```typescript
-interface PluginHooks {
-  onDroneHatched?: (drone: Drone, context: HookContext) => void | Promise<void>;
-  onDroneRetired?: (droneId: string, context: HookContext) => void | Promise<void>;
-  onMessage?: (
-    drone: Drone,
-    message: AssistantMessage,
-    context: HookContext
-  ) => void | Promise<void>;
-  onComplete?: (drone: Drone, result: CompleteEvent, context: HookContext) => void | Promise<void>;
-  onToolStart?: (drone: Drone, event: ToolStartEvent, context: HookContext) => void | Promise<void>;
-  onToolEnd?: (drone: Drone, event: ToolEndEvent, context: HookContext) => void | Promise<void>;
-  onToolInput?: (drone: Drone, event: ToolInputEvent, context: HookContext) => void | Promise<void>;
-  onError?: (drone: Drone, error: Error, context: HookContext) => void | Promise<void>;
-}
+Hooks are fire-and-forget—they don't block the request response, and any errors they throw are logged but don't affect the API response.
 
-interface HookContext {
-  request: FastifyRequest;
-  reply: FastifyReply;
-}
-```
+### Drone Hooks
 
-## Manual API Access
+- **onDroneHatched**: Called after a new drone is created via the API.
+- **onDroneRetired**: Called when a drone is retired.
+- **onMessage**: Called when a complete message is received from the AI.
+- **onComplete**: Called when a buzz operation finishes successfully.
+- **onToolStart**: Called when a tool begins execution.
+- **onToolEnd**: Called when a tool completes execution.
+- **onToolInput**: Called when an interactive tool requires input.
+- **onError**: Called when any error occurs during drone operations.
 
-If you prefer to build custom routes, disable auto-registration:
+### Hive Hooks
 
-```typescript
-await app.register(hyperhivePlugin, {
-  registerRoutes: false,
-});
+- **onHiveRegistered**: Called after a new hive is registered.
+- **onHiveRemoved**: Called when a hive is removed.
+- **onWorktreeCreated**: Called after a new worktree is created for a drone.
+- **onWorktreeRemoved**: Called when a worktree is cleaned up.
 
-// Access AIColony directly
-app.post("/custom/chat", async (request) => {
-  const drone = await app.colony.hatch({ cwd: "/project" });
-  await drone.buzz("Hello!");
-  return { messages: drone.getMessages() };
-});
+### Queue Hooks
 
-// Access conversation history
-app.get("/custom/history/:droneId", async (request) => {
-  const { droneId } = request.params as { droneId: string };
-  const result = await app.colony.historyStore.getHistory(droneId, {
-    types: ["user", "assistant"],
-    limit: 100,
-  });
-  return result;
-});
-```
+- **onTaskQueued**: Called when a new task is added to the queue.
+- **onTaskCompleted**: Called when a queued task finishes processing.
+- **onTaskFailed**: Called when a queued task fails.
 
-## TypeScript
+### Hook Context
 
-For TypeScript support, extend Fastify's type definitions:
+Every hook receives a context object with:
+
+- **request**: The Fastify request object, providing access to headers, query parameters, and body.
+- **reply**: The Fastify reply object (optional, not available for WebSocket contexts).
+
+This context is useful for logging, metrics, authentication checks, or triggering side effects based on who initiated the action.
+
+## TypeScript Support
+
+The package exports comprehensive TypeScript types for all request bodies, response shapes, and configuration options. For full type safety when accessing the colony decorator, extend Fastify's type definitions:
 
 ```typescript
 import { AIColony } from "@hyperhive/colony";
@@ -441,19 +366,22 @@ declare module "fastify" {
 }
 ```
 
-## Migration from colonyPlugin
+If you use a custom decorator name, adjust the interface property accordingly.
 
-The `colonyPlugin` export is deprecated. Use `hyperhivePlugin` instead:
+## Direct Colony Access
+
+While the route plugins handle most common use cases, you can always access the AIColony instance directly for custom implementations. After registering the core plugin, the colony is available on your Fastify instance:
 
 ```typescript
-// Before
-import { colonyPlugin } from "@hyperhive/plugin-fastify";
-
-// After
-import { hyperhivePlugin } from "@hyperhive/plugin-fastify";
+app.post("/custom/endpoint", async (request, reply) => {
+  const drone = await app.colony.hatch({ cwd: "/project" });
+  // Custom logic with the drone
+  app.colony.retire(drone.id);
+  return { success: true };
+});
 ```
 
-Both exports are functionally identical - `colonyPlugin` is an alias for backward compatibility.
+This is useful for building custom workflows, integrating with other systems, or implementing features not covered by the standard route plugins.
 
 ## License
 

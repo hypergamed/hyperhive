@@ -4,19 +4,21 @@ Core library for Hyperhive - a TypeScript wrapper for the Claude Agent SDK with 
 
 ## Features
 
-- **Hive & Worktree Management** - Safe parallel AI development with git worktrees
+- **Hive & Worktree Management** - Safe parallel AI development with isolated working directories
 - **One-Drone-Per-Worktree** - Prevents git conflicts automatically
 - **Task Queue** - Automatic queuing when repositories are busy
 - **Event-Driven API** - Real-time events for messages, tools, and status
 - **Session Management** - Pause and resume LLM conversations
 - **Interactive Tools** - Support for tools requiring user input
-- **Pluggable Storage** - Custom history stores and task queues
+- **Pluggable Architecture** - Custom implementations for worktrees, queues, and storage
 
 ## Table of Contents
 
 - [Installation](#installation)
+- [Architecture & Concepts](#architecture--concepts)
 - [Quick Start](#quick-start)
-- [Hive & Worktree Management](#hive--worktree-management)
+- [Hive Management](#hive-management)
+- [Worktree Management](#worktree-management)
 - [Task Queue](#task-queue)
 - [Configuration](#configuration)
 - [Events](#events)
@@ -24,6 +26,7 @@ Core library for Hyperhive - a TypeScript wrapper for the Claude Agent SDK with 
 - [History Store](#history-store)
 - [API Reference](#api-reference)
 - [Error Handling](#error-handling)
+- [Future: Worker Abstraction](#future-worker-abstraction)
 
 ## Installation
 
@@ -39,6 +42,120 @@ yarn add @hyperhive/colony
 
 - Node.js 22+
 - `ANTHROPIC_API_KEY` environment variable
+
+## Architecture & Concepts
+
+Hyperhive uses a layered architecture with bee-inspired naming:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              AIColony                                        │
+│                         (Central Controller)                                 │
+│                                                                              │
+│  Orchestrates all components: hives, worktrees, drones, queues, history     │
+└─────────────────────────────────────────────────────────────────────────────┘
+         │                    │                    │                    │
+         ▼                    ▼                    ▼                    ▼
+┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐
+│      Hive       │  │    Worktree     │  │     Drone       │  │   TaskQueue     │
+│  (Code Scope)   │  │ (Isolated Dir)  │  │ (LLM Session)   │  │ (Task Backlog)  │
+└─────────────────┘  └─────────────────┘  └─────────────────┘  └─────────────────┘
+```
+
+### Core Concepts
+
+| Concept       | Description                                               | Status      |
+| ------------- | --------------------------------------------------------- | ----------- |
+| **AIColony**  | Central controller that orchestrates all components       | Implemented |
+| **Hive**      | Code scope - defines repositories and their configuration | Implemented |
+| **Worktree**  | Isolated working directory where a drone operates         | Implemented |
+| **Drone**     | LLM session (Claude) that executes tasks                  | Implemented |
+| **TaskQueue** | Backlog of tasks waiting for available worktrees          | Implemented |
+| **Worker**    | Execution environment (local, Docker, K8s, SSH)           | Planned     |
+
+### Concept Details
+
+#### AIColony
+
+The central controller that manages the entire system:
+
+- Registers and manages hives
+- Creates worktrees and assigns drones
+- Handles task queuing and auto-processing
+- Emits events for all operations
+- Manages conversation history
+
+#### Hive
+
+A **code scope** that defines where drones can work:
+
+- Contains one or more repository configurations
+- Defines the base directory for worktrees
+- Sets cleanup policies for worktree lifecycle
+- Groups related repositories together
+
+```typescript
+// Hive is a logical grouping, NOT an execution environment
+const hive = colony.registerHive({
+  id: "my-project",
+  repositories: [
+    { name: "backend", path: "/code/backend" },
+    { name: "frontend", path: "/code/frontend" },
+  ],
+  cleanupPolicy: "auto",
+});
+```
+
+#### Worktree
+
+An **isolated working directory** for a drone:
+
+- By default, uses git worktrees (`git worktree add`)
+- Ensures file isolation between parallel drones
+- Enforces one-drone-per-worktree constraint
+- Can be customized via `WorktreeManager` interface
+
+```
+Main Repository: /code/project (branch: main)
+    │
+    ├── Worktree 1: /.hyperhive-worktrees/project-feat-auth (branch: feat/auth)
+    │       └── Drone A working here
+    │
+    ├── Worktree 2: /.hyperhive-worktrees/project-feat-api (branch: feat/api)
+    │       └── Drone B working here
+    │
+    └── Worktree 3: /.hyperhive-worktrees/project-fix-bug (branch: fix/bug)
+            └── (available for next drone)
+```
+
+#### Drone
+
+An **LLM session** that executes tasks:
+
+- Wraps the Claude Agent SDK
+- Operates within a worktree's working directory
+- Emits events for messages, tools, and status
+- Can be interrupted and resumed
+
+#### TaskQueue
+
+A **backlog** for tasks when worktrees are busy:
+
+- Priority-based ordering (higher priority first, then FIFO)
+- Auto-processes when worktrees become available
+- Pluggable backend (in-memory, Redis, database)
+
+### Current Architecture Flow
+
+```
+┌─────────────┐     ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+│    Hive     │────▶│  Worktree   │────▶│   Drone     │────▶│  Claude SDK │
+│ (code scope)│     │(isolated dir)│     │(LLM session)│     │  (runs here)│
+└─────────────┘     └─────────────┘     └─────────────┘     └─────────────┘
+
+Currently, drones run locally in the same process as the AIColony.
+The worktree provides file isolation, but execution is local.
+```
 
 ## Quick Start
 
@@ -70,9 +187,9 @@ await drone.buzz("Fix the authentication bug");
 colony.retire(drone.id);
 ```
 
-## Hive & Worktree Management
+## Hive Management
 
-Hives enable safe parallel AI development by managing git worktrees.
+Hives define code scopes where drones can work.
 
 ### Registering a Hive
 
@@ -119,17 +236,6 @@ await drone.buzz("Add login functionality");
 colony.retire(drone.id);
 ```
 
-### Worktree Configuration
-
-```typescript
-interface WorktreeConfig {
-  repositoryName: string; // Repository in the hive
-  branch?: string; // Existing branch to checkout
-  newBranch?: string; // Create new branch
-  suffix?: string; // Custom directory suffix
-}
-```
-
 ### Cleanup Policies
 
 | Policy       | Behavior                               |
@@ -145,6 +251,90 @@ interface WorktreeConfig {
 const hives = colony.listHives();
 const worktrees = colony.listWorktrees("my-project");
 const worktree = colony.getWorktreeForDrone(drone.id);
+```
+
+## Worktree Management
+
+Worktrees provide isolated working directories. The default implementation uses git worktrees, but the interface is pluggable.
+
+### WorktreeManager Interface
+
+```typescript
+interface WorktreeManager {
+  create(
+    hiveId: string,
+    repositoryPath: string,
+    worktreeBaseDir: string,
+    config: WorktreeConfig
+  ): Promise<WorktreeOperationResult>;
+
+  remove(worktree: Worktree, force?: boolean): Promise<WorktreeOperationResult>;
+
+  list(repositoryPath: string): Promise<WorktreeInfo[]>;
+
+  exists(worktreePath: string): Promise<boolean>;
+}
+```
+
+### Default: Git Worktrees
+
+The `DefaultWorktreeManager` uses git CLI commands:
+
+- `git worktree add` - creates isolated working directory
+- `git worktree remove` - cleans up worktree
+- `git worktree list` - lists existing worktrees
+
+### Custom WorktreeManager
+
+Implement your own for different isolation strategies:
+
+```typescript
+import type { WorktreeManager, WorktreeOperationResult } from "@hyperhive/colony";
+
+// Example: Directory copy instead of git worktrees
+class CopyWorktreeManager implements WorktreeManager {
+  async create(hiveId, repoPath, baseDir, config): Promise<WorktreeOperationResult> {
+    const worktreePath = `${baseDir}/${config.repositoryName}-${Date.now()}`;
+    await fs.cp(repoPath, worktreePath, { recursive: true });
+    return {
+      success: true,
+      worktree: {
+        id: generateId(),
+        hiveId,
+        repositoryName: config.repositoryName,
+        path: worktreePath,
+        branch: "copy",
+        status: "ready",
+        createdAt: new Date(),
+      },
+    };
+  }
+  // ... implement other methods
+}
+
+// Example: Docker volume mounts
+class DockerWorktreeManager implements WorktreeManager {
+  async create(hiveId, repoPath, baseDir, config): Promise<WorktreeOperationResult> {
+    // Create a Docker volume or bind mount
+    // Return the mount path as the worktree path
+  }
+}
+
+// Inject custom manager
+const colony = new AIColony({
+  worktreeManager: new CopyWorktreeManager(),
+});
+```
+
+### Worktree Configuration
+
+```typescript
+interface WorktreeConfig {
+  repositoryName: string; // Repository in the hive
+  branch?: string; // Existing branch to checkout
+  newBranch?: string; // Create new branch
+  suffix?: string; // Custom directory suffix
+}
 ```
 
 ## Task Queue
@@ -545,6 +735,153 @@ drone.on("error", (err) => {
 | `HiveError`        | Hive operation errors           |
 | `WorktreeError`    | Worktree operation errors       |
 | `GitWorktreeError` | Git command failures            |
+
+## Future: Worker Abstraction
+
+> **Status:** Planned - not yet implemented
+
+Currently, drones run locally in the same process as the AIColony. The **Worker** abstraction will enable running drones in isolated execution environments.
+
+### Concept
+
+```
+┌─────────────┐     ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+│    Hive     │────▶│  Worktree   │────▶│   Worker    │────▶│   Drone     │
+│ (code scope)│     │(isolated dir)│     │(exec environ)│    │(LLM session)│
+└─────────────┘     └─────────────┘     └─────────────┘     └─────────────┘
+
+Worker provides process/container isolation for the drone execution.
+```
+
+### Worker vs Worktree
+
+| Aspect               | Worktree                      | Worker                           |
+| -------------------- | ----------------------------- | -------------------------------- |
+| **Purpose**          | File isolation                | Process/execution isolation      |
+| **What it isolates** | Working directory, git state  | Runtime, dependencies, resources |
+| **Default**          | Git worktree                  | Local process (same as colony)   |
+| **Alternatives**     | Directory copy, Docker volume | Docker, K8s, SSH, VM             |
+
+### Potential Worker Types
+
+#### LocalWorker (Default)
+
+Runs in the same process as AIColony. No additional isolation.
+
+```typescript
+// This is the current behavior
+const drone = await colony.hatch({ cwd: "/project" });
+```
+
+#### DockerWorker
+
+Runs drone inside a Docker container with Claude SDK installed.
+
+```typescript
+// Potential future API
+const colony = new AIColony({
+  workerManager: new DockerWorkerManager({
+    image: "hyperhive/drone:latest",
+    resources: { memory: "4g", cpus: 2 },
+  }),
+});
+
+const drone = await colony.hatchInHive("my-project", worktreeConfig, {
+  worker: {
+    type: "docker",
+    volumes: ["/shared:/shared"],
+    env: { NODE_ENV: "production" },
+  },
+});
+```
+
+#### KubernetesWorker
+
+Runs drone as a Kubernetes pod.
+
+```typescript
+// Potential future API
+const colony = new AIColony({
+  workerManager: new K8sWorkerManager({
+    namespace: "hyperhive",
+    serviceAccount: "drone-runner",
+  }),
+});
+
+const drone = await colony.hatchInHive("my-project", worktreeConfig, {
+  worker: {
+    type: "k8s",
+    resources: {
+      requests: { memory: "2Gi", cpu: "1" },
+      limits: { memory: "4Gi", cpu: "2" },
+    },
+  },
+});
+```
+
+#### SSHWorker
+
+Runs drone on a remote machine via SSH.
+
+```typescript
+// Potential future API
+const colony = new AIColony({
+  workerManager: new SSHWorkerManager({
+    hosts: ["worker1.example.com", "worker2.example.com"],
+    user: "drone",
+    keyPath: "~/.ssh/drone_key",
+  }),
+});
+```
+
+### Worker Interface (Potential)
+
+```typescript
+interface Worker {
+  readonly id: string;
+  readonly type: WorkerType;
+  readonly status: WorkerStatus;
+
+  // Lifecycle
+  start(): Promise<void>;
+  stop(): Promise<void>;
+
+  // Communication with drone inside worker
+  send(message: WorkerMessage): Promise<void>;
+  onMessage(handler: (message: DroneMessage) => void): void;
+}
+
+interface WorkerManager {
+  create(config: WorkerConfig): Promise<Worker>;
+  destroy(workerId: string): Promise<void>;
+  list(): Promise<WorkerInfo[]>;
+  get(workerId: string): Worker | undefined;
+}
+```
+
+### Use Cases for Workers
+
+1. **Resource Isolation** - Limit CPU/memory per drone
+2. **Dependency Isolation** - Different Node.js versions, system packages
+3. **Security Isolation** - Sandboxed execution environment
+4. **Scalability** - Distribute drones across multiple machines
+5. **Cost Optimization** - Use spot instances for drone execution
+
+### Combining Worktree + Worker
+
+```
+Hive: "my-project"
+  │
+  ├── Worktree: /worktrees/feat-auth (file isolation)
+  │       └── Worker: Docker container (process isolation)
+  │               └── Drone: Claude session
+  │
+  └── Worktree: /worktrees/feat-api (file isolation)
+          └── Worker: K8s pod (process isolation)
+                  └── Drone: Claude session
+```
+
+The worktree provides the isolated file system (mounted into the worker), while the worker provides the isolated execution environment.
 
 ## License
 

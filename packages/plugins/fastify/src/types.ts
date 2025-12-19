@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import type {
+  AIColony,
   ColonyConfig,
   Drone,
   DroneInfo,
@@ -13,20 +14,137 @@ import type {
   PermissionMode,
   HistoryItem,
   HistoryItemType,
+  Hive,
+  HiveInfo,
+  WorktreeInfo,
+  WorktreeCleanupPolicy,
+  QueuedTask,
 } from "@hyperhive/colony";
 
-// ==================== Plugin Options ====================
+// ==================== Core Plugin Options ====================
 
 /**
- * WebSocket configuration options.
+ * Base options shared by all core plugin configurations.
  */
-export interface WebSocketOptions {
+interface CorePluginBaseOptions {
   /**
-   * Whether to enable WebSocket support.
-   * @default true
+   * Name for the Fastify decorator.
+   * @default "colony"
    */
-  enabled?: boolean;
+  decoratorName?: string;
+}
 
+/**
+ * Options when providing a pre-built AIColony instance.
+ *
+ * Use this when you need full control over colony configuration,
+ * such as custom history stores, worktree managers, or task queues.
+ */
+export interface CorePluginWithColonyOptions extends CorePluginBaseOptions {
+  /**
+   * Pre-configured AIColony instance.
+   * When provided, all other colony configuration options are ignored.
+   */
+  colony: AIColony;
+}
+
+/**
+ * Options when letting the plugin create the AIColony.
+ *
+ * Use this for simpler setups where you just need to configure
+ * defaults and optionally provide an API key.
+ */
+export interface CorePluginWithConfigOptions
+  extends CorePluginBaseOptions, Omit<ColonyConfig, "hooks"> {
+  /**
+   * Anthropic API key. Sets process.env.ANTHROPIC_API_KEY.
+   */
+  apiKey?: string;
+}
+
+/**
+ * Options for the core Hyperhive plugin.
+ *
+ * The plugin accepts two configuration patterns:
+ *
+ * 1. **Provide a pre-built colony** - Pass your own AIColony instance via the
+ *    `colony` option. This gives you full control over all colony features
+ *    including custom history stores, worktree managers, task queues, and hooks.
+ *
+ * 2. **Let the plugin create the colony** - Pass configuration options directly
+ *    and the plugin will create an AIColony internally. This is simpler for
+ *    basic setups.
+ *
+ * @example Pre-built colony (advanced)
+ * ```typescript
+ * const colony = new AIColony({
+ *   defaults: { model: "sonnet" },
+ *   historyStore: new PostgresHistoryStore(),
+ *   taskQueue: new RedisTaskQueue(),
+ * });
+ *
+ * await app.register(hyperhiveCorePlugin, { colony });
+ * ```
+ *
+ * @example Plugin-managed colony (simple)
+ * ```typescript
+ * await app.register(hyperhiveCorePlugin, {
+ *   apiKey: process.env.ANTHROPIC_API_KEY,
+ *   defaults: { model: "sonnet" },
+ * });
+ * ```
+ */
+export type HyperhiveCorePluginOptions = CorePluginWithColonyOptions | CorePluginWithConfigOptions;
+
+// ==================== Route Plugin Options ====================
+
+/**
+ * Base options for route plugins.
+ */
+export interface RoutePluginOptions {
+  /**
+   * Route prefix for the plugin's routes.
+   */
+  prefix: string;
+
+  /**
+   * Lifecycle hooks for plugin events.
+   */
+  hooks?: PluginHooks;
+
+  /**
+   * Name of the colony decorator on Fastify instance.
+   * @default "colony"
+   */
+  decoratorName?: string;
+}
+
+/**
+ * Options for the drone routes plugin.
+ */
+export type DroneRoutesPluginOptions = RoutePluginOptions;
+
+/**
+ * Options for the polling routes plugin.
+ */
+export interface PollingPluginOptions extends RoutePluginOptions {
+  /**
+   * How long to retain completed operation results in milliseconds.
+   * @default 300000 (5 minutes)
+   */
+  operationRetentionMs?: number;
+
+  /**
+   * Maximum number of operations to track in memory.
+   * @default 1000
+   */
+  maxTrackedOperations?: number;
+}
+
+/**
+ * Options for the WebSocket plugin.
+ */
+export interface WebSocketPluginOptions extends RoutePluginOptions {
   /**
    * Maximum payload size for WebSocket messages in bytes.
    * @default 1048576 (1MB)
@@ -35,11 +153,24 @@ export interface WebSocketOptions {
 }
 
 /**
+ * Options for the hive routes plugin.
+ */
+export type HiveRoutesPluginOptions = RoutePluginOptions;
+
+/**
+ * Options for the queue routes plugin.
+ */
+export type QueueRoutesPluginOptions = RoutePluginOptions;
+
+// ==================== Hook Types ====================
+
+/**
  * Request context passed to lifecycle hooks.
+ * Note: `reply` is optional for WebSocket contexts where no reply object exists.
  */
 export interface HookContext {
   request: FastifyRequest;
-  reply: FastifyReply;
+  reply?: FastifyReply;
 }
 
 /**
@@ -89,55 +220,52 @@ export interface PluginHooks {
    * Called on any drone error.
    */
   onError?: (drone: Drone, error: Error, context: HookContext) => void | Promise<void>;
+
+  // Hive lifecycle hooks
+
+  /**
+   * Called after a hive is registered.
+   */
+  onHiveRegistered?: (hive: Hive, context: HookContext) => void | Promise<void>;
+
+  /**
+   * Called when a hive is removed.
+   */
+  onHiveRemoved?: (hiveId: string, context: HookContext) => void | Promise<void>;
+
+  /**
+   * Called after a worktree is created.
+   */
+  onWorktreeCreated?: (worktree: WorktreeInfo, context: HookContext) => void | Promise<void>;
+
+  /**
+   * Called when a worktree is removed.
+   */
+  onWorktreeRemoved?: (
+    worktreeId: string,
+    hiveId: string,
+    context: HookContext
+  ) => void | Promise<void>;
+
+  // Queue lifecycle hooks
+
+  /**
+   * Called when a task is queued.
+   */
+  onTaskQueued?: (task: QueuedTask, context: HookContext) => void | Promise<void>;
+
+  /**
+   * Called when a queued task completes.
+   */
+  onTaskCompleted?: (taskId: string, context: HookContext) => void | Promise<void>;
+
+  /**
+   * Called when a queued task fails.
+   */
+  onTaskFailed?: (taskId: string, error: Error, context: HookContext) => void | Promise<void>;
 }
 
-/**
- * Plugin options extending ColonyConfig.
- * Note: ColonyConfig's 'hooks' property is excluded as the plugin uses
- * its own hook system with HTTP context.
- */
-export interface HyperhiveFastifyOptions extends Omit<ColonyConfig, "hooks"> {
-  /**
-   * Anthropic API key. Sets process.env.ANTHROPIC_API_KEY.
-   */
-  apiKey?: string;
-
-  /**
-   * Name for the Fastify decorator.
-   * @default "colony"
-   */
-  decoratorName?: string;
-
-  /**
-   * Route prefix for all hyperhive routes.
-   * @default "/api/drones"
-   */
-  routePrefix?: string;
-
-  /**
-   * Whether to auto-register routes.
-   * @default true
-   */
-  registerRoutes?: boolean;
-
-  /**
-   * WebSocket configuration.
-   */
-  websocket?: WebSocketOptions;
-
-  /**
-   * Lifecycle hooks for plugin events.
-   */
-  hooks?: PluginHooks;
-}
-
-/**
- * Backward compatibility alias.
- * @deprecated Use HyperhiveFastifyOptions instead.
- */
-export type ColonyFastifyOptions = HyperhiveFastifyOptions;
-
-// ==================== REST API Types ====================
+// ==================== Drone REST API Types ====================
 
 /**
  * Request body for creating a drone.
@@ -247,6 +375,205 @@ export interface AllHistoryResponse {
 // Re-export history types for convenience
 export type { HistoryItem, HistoryItemType };
 
+// ==================== Polling API Types ====================
+
+/**
+ * Status of an async polling operation.
+ */
+export type AsyncOperationStatus =
+  | "pending"
+  | "running"
+  | "awaiting_input"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+/**
+ * Tracked async operation for polling.
+ */
+export interface AsyncOperation {
+  id: string;
+  droneId: string;
+  status: AsyncOperationStatus;
+  startedAt: Date;
+  completedAt?: Date;
+  events: ServerMessage[];
+  result?: BuzzResponse;
+  error?: string;
+  pendingInputs: Map<string, ToolInputData>;
+}
+
+/**
+ * Request body for starting async buzz.
+ */
+export interface StartBuzzBody {
+  prompt: string;
+}
+
+/**
+ * Response for starting async buzz.
+ */
+export interface StartBuzzResponse {
+  operationId: string;
+  droneId: string;
+  status: AsyncOperationStatus;
+}
+
+/**
+ * Response for polling buzz status.
+ */
+export interface BuzzStatusResponse {
+  operationId: string;
+  droneId: string;
+  status: AsyncOperationStatus;
+  events: ServerMessage[];
+  result?: BuzzResponse;
+  error?: string;
+}
+
+/**
+ * Response for pending tool inputs.
+ */
+export interface PendingInputsResponse {
+  operationId: string;
+  droneId: string;
+  pendingInputs: ToolInputData[];
+}
+
+/**
+ * Request body for tool response.
+ */
+export interface ToolRespondBody {
+  result: Record<string, unknown>;
+}
+
+/**
+ * Request body for tool skip.
+ */
+export interface ToolSkipBody {
+  reason?: string;
+}
+
+/**
+ * Route params for tool call ID.
+ */
+export interface ToolCallIdParams {
+  id: string;
+  toolCallId: string;
+}
+
+// ==================== Hive API Types ====================
+
+/**
+ * Request body for registering a hive.
+ */
+export interface RegisterHiveBody {
+  id: string;
+  name?: string;
+  repositories: {
+    name: string;
+    path: string;
+    defaultBranch?: string;
+  }[];
+  worktreeBaseDir?: string;
+  cleanupPolicy?: WorktreeCleanupPolicy;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Response for hive info.
+ */
+export type HiveInfoResponse = HiveInfo;
+
+/**
+ * Response for worktree info.
+ */
+export type WorktreeInfoResponse = WorktreeInfo;
+
+/**
+ * Request body for hatching drone in hive.
+ */
+export interface HatchInHiveBody {
+  worktreeConfig: {
+    repositoryName: string;
+    branch?: string;
+    newBranch?: string;
+    suffix?: string;
+  };
+  droneConfig?: Omit<CreateDroneBody, "cwd">;
+}
+
+/**
+ * Route params for hive ID.
+ */
+export interface HiveIdParams {
+  hiveId: string;
+}
+
+// ==================== Queue API Types ====================
+
+/**
+ * Request body for enqueueing a task.
+ */
+export interface EnqueueTaskBody {
+  hiveId: string;
+  repositoryName: string;
+  worktreeConfig: {
+    repositoryName: string;
+    branch?: string;
+    newBranch?: string;
+    suffix?: string;
+  };
+  droneConfig?: Omit<CreateDroneBody, "cwd">;
+  prompt: string;
+  priority?: number;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Response for queued task.
+ */
+export interface QueuedTaskResponse {
+  id: string;
+  hiveId: string;
+  repositoryName: string;
+  worktreeConfig: {
+    repositoryName: string;
+    branch?: string;
+    newBranch?: string;
+    suffix?: string;
+  };
+  droneConfig: Omit<CreateDroneBody, "cwd">;
+  prompt: string;
+  priority: number;
+  status: string;
+  createdAt: Date;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Response for queue info.
+ */
+export interface QueueInfoResponse {
+  pendingCount: number;
+  processingCount: number;
+  totalCount: number;
+}
+
+/**
+ * Route params for task ID.
+ */
+export interface TaskIdParams {
+  taskId: string;
+}
+
+/**
+ * Query params for listing tasks.
+ */
+export interface ListTasksQuery {
+  hiveId?: string;
+}
+
 // ==================== WebSocket Protocol Types ====================
 
 /**
@@ -285,14 +612,3 @@ export type ServerMessage =
   | { type: "error"; error: string; code?: string }
   | { type: "interrupted" }
   | { type: "pong" };
-
-// ==================== Internal Types ====================
-
-/**
- * Internal route registration options.
- */
-export interface RouteRegistrationOptions {
-  prefix: string;
-  hooks: PluginHooks;
-  websocketEnabled: boolean;
-}

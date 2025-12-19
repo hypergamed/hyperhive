@@ -1,0 +1,257 @@
+import type { FastifyInstance } from "fastify";
+import fp from "fastify-plugin";
+import type {
+  QueueRoutesPluginOptions,
+  EnqueueTaskBody,
+  QueuedTaskResponse,
+  QueueInfoResponse,
+  TaskIdParams,
+  ListTasksQuery,
+  ErrorResponse,
+} from "../types.js";
+import type { QueuedTask } from "@hyperhive/colony";
+import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
+
+/**
+ * Convert a QueuedTask to response format.
+ */
+function mapTaskToResponse(task: QueuedTask): QueuedTaskResponse {
+  const worktreeConfig: QueuedTaskResponse["worktreeConfig"] = {
+    repositoryName: task.worktreeConfig.repositoryName,
+  };
+  if (task.worktreeConfig.branch !== undefined) {
+    worktreeConfig.branch = task.worktreeConfig.branch;
+  }
+  if (task.worktreeConfig.newBranch !== undefined) {
+    worktreeConfig.newBranch = task.worktreeConfig.newBranch;
+  }
+  if (task.worktreeConfig.suffix !== undefined) {
+    worktreeConfig.suffix = task.worktreeConfig.suffix;
+  }
+
+  const response: QueuedTaskResponse = {
+    id: task.id,
+    hiveId: task.hiveId,
+    repositoryName: task.repositoryName,
+    worktreeConfig,
+    droneConfig: {},
+    prompt: task.prompt,
+    priority: task.priority,
+    status: task.status,
+    createdAt: task.createdAt,
+  };
+
+  // Copy droneConfig properties that are defined
+  const dc = task.droneConfig;
+  if (dc.model !== undefined) {
+    response.droneConfig.model = dc.model;
+  }
+  if (dc.systemPrompt !== undefined) {
+    response.droneConfig.systemPrompt = dc.systemPrompt;
+  }
+  if (dc.tools !== undefined) {
+    response.droneConfig.tools = dc.tools;
+  }
+  if (dc.permissionMode !== undefined) {
+    response.droneConfig.permissionMode = dc.permissionMode;
+  }
+  if (dc.metadata !== undefined) {
+    response.droneConfig.metadata = dc.metadata;
+  }
+
+  if (task.metadata !== undefined) {
+    response.metadata = task.metadata;
+  }
+
+  return response;
+}
+
+/**
+ * Queue routes plugin implementation.
+ *
+ * Provides REST endpoints for task queue operations.
+ *
+ * Routes:
+ * - GET /           - List queued tasks
+ * - GET /info       - Get queue statistics
+ * - POST /          - Enqueue a task
+ * - GET /:taskId    - Get task info
+ * - DELETE /:taskId - Cancel a task
+ */
+function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPluginOptions): void {
+  const { prefix, hooks = {}, decoratorName } = options;
+  const normalizedPrefix = normalizePrefix(prefix);
+
+  // GET / - List queued tasks
+  fastify.get<{
+    Querystring: ListTasksQuery;
+    Reply: QueuedTaskResponse[];
+  }>(
+    normalizedPrefix,
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string" },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const colony = getColony(fastify, decoratorName);
+      const tasks = await colony.getQueuedTasks(request.query.hiveId);
+      return tasks.map(mapTaskToResponse);
+    }
+  );
+
+  // GET /info - Get queue statistics
+  // NOTE: Must be registered before /:taskId to avoid conflicts
+  fastify.get<{
+    Reply: QueueInfoResponse | ErrorResponse;
+  }>(`${normalizedPrefix}/info`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
+
+    if (!colony.taskQueue) {
+      return reply.code(404).send({
+        error: "Task queue is not enabled",
+        code: "QUEUE_DISABLED",
+      });
+    }
+
+    return colony.taskQueue.getQueueInfo();
+  });
+
+  // POST / - Enqueue a task
+  fastify.post<{
+    Body: EnqueueTaskBody;
+    Reply: QueuedTaskResponse | ErrorResponse;
+  }>(
+    normalizedPrefix,
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["hiveId", "repositoryName", "worktreeConfig", "prompt"],
+          properties: {
+            hiveId: { type: "string", minLength: 1 },
+            repositoryName: { type: "string", minLength: 1 },
+            worktreeConfig: {
+              type: "object",
+              required: ["repositoryName"],
+              properties: {
+                repositoryName: { type: "string", minLength: 1 },
+                branch: { type: "string" },
+                newBranch: { type: "string" },
+                suffix: { type: "string" },
+              },
+            },
+            droneConfig: {
+              type: "object",
+              properties: {
+                model: { type: "string", enum: ["sonnet", "opus", "haiku"] },
+                systemPrompt: { type: "string" },
+                tools: { type: "array", items: { type: "string" } },
+                permissionMode: {
+                  type: "string",
+                  enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
+                },
+                metadata: { type: "object", additionalProperties: true },
+              },
+            },
+            prompt: { type: "string", minLength: 1 },
+            priority: { type: "number" },
+            metadata: { type: "object", additionalProperties: true },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const context = createContext(request, reply);
+
+      if (!colony.taskQueue) {
+        return reply.code(400).send({
+          error: "Task queue is not enabled",
+          code: "QUEUE_DISABLED",
+        });
+      }
+
+      // Verify hive exists
+      const hive = colony.getHive(request.body.hiveId);
+      if (!hive) {
+        return reply.code(404).send({ error: "Hive not found" });
+      }
+
+      try {
+        const taskId = await colony.enqueueTask({
+          hiveId: request.body.hiveId,
+          repositoryName: request.body.repositoryName,
+          worktreeConfig: request.body.worktreeConfig,
+          droneConfig: request.body.droneConfig ?? {},
+          prompt: request.body.prompt,
+          ...(request.body.priority !== undefined && { priority: request.body.priority }),
+          ...(request.body.metadata !== undefined && { metadata: request.body.metadata }),
+        });
+
+        const tasks = await colony.getQueuedTasks();
+        const task = tasks.find((t) => t.id === taskId);
+
+        if (task) {
+          await executeHook(hooks.onTaskQueued, task, context);
+          return await reply.code(201).send(mapTaskToResponse(task));
+        }
+
+        return await reply.code(500).send({ error: "Task created but not found" });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to enqueue task";
+        return await reply.code(400).send({ error: message });
+      }
+    }
+  );
+
+  // GET /:taskId - Get task info
+  fastify.get<{
+    Params: TaskIdParams;
+    Reply: QueuedTaskResponse | ErrorResponse;
+  }>(`${normalizedPrefix}/:taskId`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
+    const tasks = await colony.getQueuedTasks();
+    const task = tasks.find((t) => t.id === request.params.taskId);
+
+    if (!task) {
+      return reply.code(404).send({ error: "Task not found" });
+    }
+
+    return mapTaskToResponse(task);
+  });
+
+  // DELETE /:taskId - Cancel a task
+  fastify.delete<{
+    Params: TaskIdParams;
+    Reply: { success: boolean } | ErrorResponse;
+  }>(`${normalizedPrefix}/:taskId`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
+    const removed = await colony.cancelQueuedTask(request.params.taskId);
+
+    if (!removed) {
+      return reply.code(404).send({
+        error: "Task not found or already processing",
+        code: "NOT_FOUND",
+      });
+    }
+
+    return { success: true };
+  });
+}
+
+/**
+ * Queue routes plugin - provides REST endpoints for task queue operations.
+ *
+ * Must be registered after hyperhiveCorePlugin.
+ * Requires task queue to be enabled in colony configuration.
+ */
+export const queueRoutesPlugin = fp(queueRoutesPluginImpl, {
+  fastify: "5.x",
+  name: "@hyperhive/plugin-fastify/routes/queue",
+});

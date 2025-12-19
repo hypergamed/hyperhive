@@ -1,6 +1,6 @@
-import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import type { FastifyInstance } from "fastify";
+import fp from "fastify-plugin";
 import type {
-  AIColony,
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
@@ -8,59 +8,43 @@ import type {
   HistoryItemType,
 } from "@hyperhive/colony";
 import type {
+  DroneRoutesPluginOptions,
   CreateDroneBody,
   BuzzDroneBody,
   DroneIdParams,
   DroneInfoResponse,
   BuzzResponse,
   ErrorResponse,
-  HookContext,
-  RouteRegistrationOptions,
   ToolExecutionInfo,
   GetHistoryQuery,
   HistoryResponse,
   GetAllHistoryQuery,
   AllHistoryResponse,
 } from "../types.js";
+import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
 
 /**
- * Helper to get colony from decorated Fastify instance.
+ * Drone routes plugin implementation.
+ *
+ * Provides REST endpoints for drone CRUD operations and synchronous buzz.
+ *
+ * Routes:
+ * - POST /         - Create a new drone
+ * - GET /          - List all drones
+ * - GET /history   - Colony-wide history
+ * - GET /:id       - Get drone info
+ * - GET /:id/history - Drone history
+ * - DELETE /:id    - Retire drone
+ * - POST /:id/buzz - Send prompt (sync, waits for completion)
+ * - POST /:id/interrupt - Interrupt current operation
  */
-function getColony(fastify: FastifyInstance): AIColony {
-  return (fastify as unknown as { colony: AIColony }).colony;
-}
+function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPluginOptions): void {
+  const { prefix, hooks = {}, decoratorName } = options;
+  const normalizedPrefix = normalizePrefix(prefix);
 
-/**
- * Helper to create hook context from request/reply.
- */
-function createContext(request: FastifyRequest, reply: FastifyReply): HookContext {
-  return { request, reply };
-}
-
-/**
- * Helper for async hook execution with error handling.
- */
-async function executeHook<T extends unknown[]>(
-  hookFn: ((...args: T) => void | Promise<void>) | undefined,
-  ...args: T
-): Promise<void> {
-  if (hookFn) {
-    await hookFn(...args);
-  }
-}
-
-/**
- * Register all drone REST routes.
- */
-export function registerDroneRoutes(
-  fastify: FastifyInstance,
-  options: RouteRegistrationOptions
-): void {
-  const { prefix, hooks } = options;
-
-  // POST /drones - Create a new drone
+  // POST / - Create a new drone
   fastify.post<{ Body: CreateDroneBody; Reply: DroneInfoResponse | ErrorResponse }>(
-    prefix,
+    normalizedPrefix,
     {
       schema: {
         body: {
@@ -81,7 +65,7 @@ export function registerDroneRoutes(
       },
     },
     async (request, reply) => {
-      const colony = getColony(fastify);
+      const colony = getColony(fastify, decoratorName);
       const { cwd, model, systemPrompt, tools, permissionMode, metadata } = request.body;
 
       try {
@@ -103,6 +87,8 @@ export function registerDroneRoutes(
           status: drone.status,
           createdAt: drone.createdAt,
           metadata: drone.metadata,
+          hiveId: drone.hiveId,
+          worktreeId: drone.worktreeId,
         };
 
         return await reply.code(201).send(response);
@@ -113,19 +99,19 @@ export function registerDroneRoutes(
     }
   );
 
-  // GET /drones - List all drones
-  fastify.get<{ Reply: DroneInfoResponse[] }>(prefix, () => {
-    const colony = getColony(fastify);
+  // GET / - List all drones
+  fastify.get<{ Reply: DroneInfoResponse[] }>(normalizedPrefix, () => {
+    const colony = getColony(fastify, decoratorName);
     return colony.listDrones();
   });
 
-  // GET /drones/history - Get colony-wide history with pagination
+  // GET /history - Get colony-wide history with pagination
   // NOTE: This route MUST be registered before /:id routes to avoid conflicts
   fastify.get<{
     Querystring: GetAllHistoryQuery;
     Reply: AllHistoryResponse;
   }>(
-    `${prefix}/history`,
+    `${normalizedPrefix}/history`,
     {
       schema: {
         querystring: {
@@ -141,7 +127,7 @@ export function registerDroneRoutes(
       },
     },
     async (request) => {
-      const colony = getColony(fastify);
+      const colony = getColony(fastify, decoratorName);
       const { types, droneIds, limit, offset, sortOrder } = request.query;
 
       // Parse comma-separated strings
@@ -166,11 +152,11 @@ export function registerDroneRoutes(
     }
   );
 
-  // GET /drones/:id - Get drone info (without history)
+  // GET /:id - Get drone info (without history)
   fastify.get<{ Params: DroneIdParams; Reply: DroneInfoResponse | ErrorResponse }>(
-    `${prefix}/:id`,
+    `${normalizedPrefix}/:id`,
     async (request, reply) => {
-      const colony = getColony(fastify);
+      const colony = getColony(fastify, decoratorName);
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
@@ -184,19 +170,21 @@ export function registerDroneRoutes(
         status: drone.status,
         createdAt: drone.createdAt,
         metadata: drone.metadata,
+        hiveId: drone.hiveId,
+        worktreeId: drone.worktreeId,
       };
 
       return response;
     }
   );
 
-  // GET /drones/:id/history - Get drone history with pagination
+  // GET /:id/history - Get drone history with pagination
   fastify.get<{
     Params: DroneIdParams;
     Querystring: GetHistoryQuery;
     Reply: HistoryResponse | ErrorResponse;
   }>(
-    `${prefix}/:id/history`,
+    `${normalizedPrefix}/:id/history`,
     {
       schema: {
         querystring: {
@@ -210,7 +198,7 @@ export function registerDroneRoutes(
       },
     },
     async (request, reply) => {
-      const colony = getColony(fastify);
+      const colony = getColony(fastify, decoratorName);
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
@@ -237,11 +225,11 @@ export function registerDroneRoutes(
     }
   );
 
-  // DELETE /drones/:id - Retire a drone
+  // DELETE /:id - Retire a drone
   fastify.delete<{ Params: DroneIdParams; Reply: { success: boolean } | ErrorResponse }>(
-    `${prefix}/:id`,
+    `${normalizedPrefix}/:id`,
     async (request, reply) => {
-      const colony = getColony(fastify);
+      const colony = getColony(fastify, decoratorName);
       const { id } = request.params;
 
       const drone = colony.getDrone(id);
@@ -256,9 +244,9 @@ export function registerDroneRoutes(
     }
   );
 
-  // POST /drones/:id/buzz - Send prompt (REST - waits for complete response)
+  // POST /:id/buzz - Send prompt (REST - waits for complete response)
   fastify.post<{ Params: DroneIdParams; Body: BuzzDroneBody; Reply: BuzzResponse | ErrorResponse }>(
-    `${prefix}/:id/buzz`,
+    `${normalizedPrefix}/:id/buzz`,
     {
       schema: {
         body: {
@@ -271,7 +259,7 @@ export function registerDroneRoutes(
       },
     },
     async (request, reply) => {
-      const colony = getColony(fastify);
+      const colony = getColony(fastify, decoratorName);
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
@@ -360,12 +348,12 @@ export function registerDroneRoutes(
     }
   );
 
-  // POST /drones/:id/interrupt - Interrupt current operation
+  // POST /:id/interrupt - Interrupt current operation
   fastify.post<{
     Params: DroneIdParams;
     Reply: { success: boolean; status: string } | ErrorResponse;
-  }>(`${prefix}/:id/interrupt`, async (request, reply) => {
-    const colony = getColony(fastify);
+  }>(`${normalizedPrefix}/:id/interrupt`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
     const drone = colony.getDrone(request.params.id);
 
     if (!drone) {
@@ -376,3 +364,13 @@ export function registerDroneRoutes(
     return { success: true, status: drone.status };
   });
 }
+
+/**
+ * Drone routes plugin - provides REST endpoints for drone operations.
+ *
+ * Must be registered after hyperhiveCorePlugin.
+ */
+export const droneRoutesPlugin = fp(droneRoutesPluginImpl, {
+  fastify: "5.x",
+  name: "@hyperhive/plugin-fastify/routes/drones",
+});
