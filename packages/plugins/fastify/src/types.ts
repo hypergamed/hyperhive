@@ -7,6 +7,7 @@ import type {
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
+  ToolInputEvent,
   CompleteEvent,
   Model,
   PermissionMode,
@@ -78,6 +79,11 @@ export interface PluginHooks {
    * Called when a tool finishes execution.
    */
   onToolEnd?: (drone: Drone, event: ToolEndEvent, context: HookContext) => void | Promise<void>;
+
+  /**
+   * Called when an interactive tool requires user input.
+   */
+  onToolInput?: (drone: Drone, event: ToolInputEvent, context: HookContext) => void | Promise<void>;
 
   /**
    * Called on any drone error.
@@ -249,7 +255,20 @@ export type { HistoryItem, HistoryItemType };
 export type ClientMessage =
   | { type: "buzz"; content: string }
   | { type: "interrupt" }
-  | { type: "ping" };
+  | { type: "ping" }
+  | { type: "tool:respond"; id: string; result: Record<string, unknown> }
+  | { type: "tool:skip"; id: string; reason?: string };
+
+/**
+ * Tool input event data sent to client.
+ */
+export interface ToolInputData {
+  id: string;
+  toolId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  timeoutMs: number | undefined;
+}
 
 /**
  * Server-to-client WebSocket messages.
@@ -260,6 +279,7 @@ export type ServerMessage =
   | { type: "message:partial"; chunk: string }
   | { type: "tool:start"; data: ToolStartEvent }
   | { type: "tool:end"; data: ToolEndEvent }
+  | { type: "tool:input"; data: ToolInputData }
   | { type: "status"; status: DroneStatus }
   | { type: "complete"; data: CompleteEvent }
   | { type: "error"; error: string; code?: string }

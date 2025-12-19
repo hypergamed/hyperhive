@@ -5,9 +5,11 @@ import type {
   ChatItem,
   ChatMessage,
   ToolExecution,
+  ToolInputExecution,
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
+  ToolInputEvent,
   CompleteEvent,
   DroneStatus,
   HistoryItem,
@@ -28,6 +30,8 @@ export interface UseChatResult {
   sendMessage: (content: string) => void;
   interrupt: () => void;
   clearMessages: () => void;
+  respondToToolInput: (id: string, result: Record<string, unknown>) => void;
+  skipToolInput: (id: string, reason?: string) => void;
 }
 
 /**
@@ -52,6 +56,20 @@ function historyItemToChatItem(item: HistoryItem): ChatItem {
       timestamp: new Date(item.timestamp),
     };
     return { kind: "message", data: message };
+  }
+
+  if (item.type === "tool_input") {
+    const toolInput: ToolInputExecution = {
+      id: item.id,
+      toolId: item.toolId,
+      tool: item.tool,
+      input: item.input,
+      status: item.status,
+      timestamp: new Date(item.timestamp),
+      ...(item.result !== undefined && { result: item.result }),
+      ...(item.durationMs !== undefined && { durationMs: item.durationMs }),
+    };
+    return { kind: "tool_input", data: toolInput };
   }
 
   // Tool execution - conditionally include optional fields
@@ -186,6 +204,26 @@ export function useChat(options: UseChatOptions): UseChatResult {
     );
   }, []);
 
+  const handleToolInput = useCallback((event: ToolInputEvent) => {
+    // Skip if already seen (from history)
+    if (seenIdsRef.current.has(event.id)) {
+      return;
+    }
+    seenIdsRef.current.add(event.id);
+
+    const newToolInput: ToolInputExecution = {
+      id: event.id,
+      toolId: event.toolId,
+      tool: event.tool,
+      input: event.input,
+      status: "pending",
+      timestamp: new Date(),
+      ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
+    };
+
+    setItems((prev) => [...prev, { kind: "tool_input", data: newToolInput }]);
+  }, []);
+
   const handleComplete = useCallback((event: CompleteEvent) => {
     setIsProcessing(false);
     setLastUsage(event.usage);
@@ -223,12 +261,20 @@ export function useChat(options: UseChatOptions): UseChatResult {
     setItems((prev) => [...prev, { kind: "message", data: interruptedMessage }]);
   }, []);
 
-  const { isConnected, status, buzz, interrupt } = useWebSocket({
+  const {
+    isConnected,
+    status,
+    buzz,
+    interrupt,
+    respondToToolInput: wsRespondToToolInput,
+    skipToolInput: wsSkipToolInput,
+  } = useWebSocket({
     droneId,
     onMessage: handleMessage,
     onPartial: handlePartial,
     onToolStart: handleToolStart,
     onToolEnd: handleToolEnd,
+    onToolInput: handleToolInput,
     onComplete: handleComplete,
     onError: handleError,
     onStatusChange: handleStatusChange,
@@ -256,11 +302,14 @@ export function useChat(options: UseChatOptions): UseChatResult {
         setItems(chatItems);
         setHistoryLoaded(true);
 
-        // Check if drone is currently processing (has running tools)
+        // Check if drone is currently processing (has running tools or pending tool inputs)
         const hasRunningTools = response.items.some(
           (item) => item.type === "tool" && item.status === "running"
         );
-        if (hasRunningTools) {
+        const hasPendingToolInputs = response.items.some(
+          (item) => item.type === "tool_input" && item.status === "pending"
+        );
+        if (hasRunningTools || hasPendingToolInputs) {
           setIsProcessing(true);
         }
       } catch (error) {
@@ -300,6 +349,57 @@ export function useChat(options: UseChatOptions): UseChatResult {
     setHistoryLoaded(false);
   }, []);
 
+  // Wrapper for respondToToolInput that also updates the local item status
+  const respondToToolInput = useCallback(
+    (id: string, result: Record<string, unknown>) => {
+      // Update the local item status
+      setItems((prev) =>
+        prev.map((item) => {
+          if (item.kind !== "tool_input" || item.data.id !== id) {
+            return item;
+          }
+          return {
+            kind: "tool_input",
+            data: {
+              ...item.data,
+              status: "responded",
+              result,
+            },
+          };
+        })
+      );
+
+      // Send to server
+      wsRespondToToolInput(id, result);
+    },
+    [wsRespondToToolInput]
+  );
+
+  // Wrapper for skipToolInput that also updates the local item status
+  const skipToolInput = useCallback(
+    (id: string, reason?: string) => {
+      // Update the local item status
+      setItems((prev) =>
+        prev.map((item) => {
+          if (item.kind !== "tool_input" || item.data.id !== id) {
+            return item;
+          }
+          return {
+            kind: "tool_input",
+            data: {
+              ...item.data,
+              status: "skipped",
+            },
+          };
+        })
+      );
+
+      // Send to server
+      wsSkipToolInput(id, reason);
+    },
+    [wsSkipToolInput]
+  );
+
   return {
     items,
     isConnected,
@@ -310,5 +410,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
     sendMessage,
     interrupt,
     clearMessages,
+    respondToToolInput,
+    skipToolInput,
   };
 }

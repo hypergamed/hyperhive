@@ -7,6 +7,7 @@ import type {
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
+  ToolInputEvent,
   CompleteEvent,
 } from "@hyperhive/colony";
 import type {
@@ -76,24 +77,31 @@ export function registerWebSocketRoute(
         sessionId: drone.sessionId,
       });
 
+      // Map to track pending tool input events for responding
+      const pendingInputs = new Map<string, ToolInputEvent>();
+
       // Set up drone event listeners
-      const eventHandlers = setupDroneEventHandlers(socket, drone, hooks, context);
+      const eventHandlers = setupDroneEventHandlers(socket, drone, hooks, context, pendingInputs);
 
       // Handle incoming messages
       socket.on("message", (data: Buffer) => {
-        handleClientMessage(socket, drone, data, hooks, context).catch((error: unknown) => {
-          fastify.log.error(error, "WebSocket message handling error");
-        });
+        handleClientMessage(socket, drone, data, hooks, context, pendingInputs).catch(
+          (error: unknown) => {
+            fastify.log.error(error, "WebSocket message handling error");
+          }
+        );
       });
 
       // Clean up on close
       socket.on("close", () => {
         cleanupEventHandlers(drone, eventHandlers);
+        pendingInputs.clear();
       });
 
       socket.on("error", (error) => {
         fastify.log.error(error, "WebSocket error");
         cleanupEventHandlers(drone, eventHandlers);
+        pendingInputs.clear();
       });
     }
   );
@@ -120,7 +128,8 @@ function setupDroneEventHandlers(
   socket: WebSocket,
   drone: Drone,
   hooks: PluginHooks,
-  context: HookContext
+  context: HookContext,
+  pendingInputs: Map<string, ToolInputEvent>
 ): Map<string, EventHandler> {
   const handlers = new Map<string, EventHandler>();
 
@@ -160,6 +169,31 @@ function setupDroneEventHandlers(
   };
   drone.on("tool:end", toolEndHandler);
   handlers.set("tool:end", toolEndHandler as EventHandler);
+
+  // tool:input - Interactive tool requesting user input
+  const toolInputHandler = (event: ToolInputEvent) => {
+    // Store the event for later responding
+    pendingInputs.set(event.id, event);
+
+    // Send to client
+    sendMessage(socket, {
+      type: "tool:input",
+      data: {
+        id: event.id,
+        toolId: event.toolId,
+        tool: event.tool,
+        input: event.input,
+        timeoutMs: event.timeoutMs,
+      },
+    });
+
+    // Call hook
+    if (hooks.onToolInput) {
+      void Promise.resolve(hooks.onToolInput(drone, event, context));
+    }
+  };
+  drone.on("tool:input", toolInputHandler);
+  handlers.set("tool:input", toolInputHandler as EventHandler);
 
   // status
   const statusHandler = (status: DroneStatus) => {
@@ -210,7 +244,8 @@ async function handleClientMessage(
   drone: Drone,
   data: Buffer,
   hooks: PluginHooks,
-  context: HookContext
+  context: HookContext,
+  pendingInputs: Map<string, ToolInputEvent>
 ): Promise<void> {
   let message: ClientMessage;
 
@@ -259,6 +294,66 @@ async function handleClientMessage(
     case "ping":
       sendMessage(socket, { type: "pong" });
       break;
+
+    case "tool:respond": {
+      const event = pendingInputs.get(message.id);
+      if (!event) {
+        sendMessage(socket, {
+          type: "error",
+          error: `No pending tool input with id: ${message.id}`,
+          code: "NOT_FOUND",
+        });
+        return;
+      }
+
+      if (event.responded) {
+        sendMessage(socket, {
+          type: "error",
+          error: "Tool input already responded to",
+          code: "ALREADY_RESPONDED",
+        });
+        return;
+      }
+
+      try {
+        event.respond(message.result);
+        pendingInputs.delete(message.id);
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : "Failed to respond";
+        sendMessage(socket, { type: "error", error: errorMessage });
+      }
+      break;
+    }
+
+    case "tool:skip": {
+      const skipEvent = pendingInputs.get(message.id);
+      if (!skipEvent) {
+        sendMessage(socket, {
+          type: "error",
+          error: `No pending tool input with id: ${message.id}`,
+          code: "NOT_FOUND",
+        });
+        return;
+      }
+
+      if (skipEvent.responded) {
+        sendMessage(socket, {
+          type: "error",
+          error: "Tool input already responded to",
+          code: "ALREADY_RESPONDED",
+        });
+        return;
+      }
+
+      try {
+        skipEvent.skip(message.reason);
+        pendingInputs.delete(message.id);
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : "Failed to skip";
+        sendMessage(socket, { type: "error", error: errorMessage });
+      }
+      break;
+    }
 
     default: {
       const unknownType = (message as { type: string }).type;

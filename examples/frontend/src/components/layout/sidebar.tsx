@@ -8,6 +8,7 @@ const statusColors: Record<DroneStatus, "default" | "success" | "warning" | "err
   idle: "default",
   thinking: "info",
   tool_running: "warning",
+  awaiting_input: "info",
   error: "error",
 };
 

@@ -111,6 +111,18 @@ export class WebSocketClient {
     this.send({ type: "ping" });
   }
 
+  respondToToolInput(id: string, result: Record<string, unknown>): void {
+    this.send({ type: "tool:respond", id, result });
+  }
+
+  skipToolInput(id: string, reason?: string): void {
+    if (reason !== undefined) {
+      this.send({ type: "tool:skip", id, reason });
+    } else {
+      this.send({ type: "tool:skip", id });
+    }
+  }
+
   get isConnected(): boolean {
     return this.ws?.readyState === WebSocket.OPEN;
   }

@@ -13,6 +13,8 @@ export type {
   AssistantMessageItem,
   ToolExecutionItem,
   ToolExecutionStatus,
+  ToolInputItem,
+  ToolInputStatus,
   GetHistoryOptions,
   GetHistoryResult,
   GetAllHistoryOptions,
@@ -28,7 +30,12 @@ export {
   createDefaultSdkQuery,
 } from "./sdk-adapters/claude-agent-sdk-adapter";
 
-export type { SdkQueryFunction, SdkQueryOptions, SdkMessage } from "./sdk-adapters/types";
+export type {
+  SdkQueryFunction,
+  SdkQueryOptions,
+  SdkMessage,
+  OnToolInputCallback,
+} from "./sdk-adapters/types";
 
 // Errors
 export {
@@ -64,6 +71,8 @@ export type {
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
+  ToolInputEvent,
+  ToolInputHandler,
   CompleteEvent,
 
   // Info types

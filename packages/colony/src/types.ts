@@ -44,7 +44,7 @@ export type PermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "
 /**
  * Drone status states.
  */
-export type DroneStatus = "idle" | "thinking" | "tool_running" | "error";
+export type DroneStatus = "idle" | "thinking" | "tool_running" | "awaiting_input" | "error";
 
 /**
  * MCP server configuration for custom tools.
@@ -153,6 +153,19 @@ export interface ColonyDefaults {
    * Merged with process.env (these values take precedence).
    */
   env?: Record<string, string>;
+
+  /**
+   * Tools that require user input (e.g., 'AskUserQuestion', 'ExitPlanMode').
+   * When these tools are called, the drone emits a 'tool:input' event
+   * and waits for a response before continuing.
+   */
+  interactiveTools?: string[];
+
+  /**
+   * Default timeout in milliseconds for interactive tool input.
+   * If not provided, input requests will wait indefinitely.
+   */
+  inputTimeoutMs?: number;
 }
 
 /**
@@ -241,6 +254,25 @@ export interface DroneConfig {
    * Custom metadata passed through.
    */
   metadata?: Record<string, unknown> | undefined;
+
+  /**
+   * Tools that require user input (e.g., 'AskUserQuestion', 'ExitPlanMode').
+   * Overrides colony defaults.
+   */
+  interactiveTools?: string[] | undefined;
+
+  /**
+   * Handler callback for interactive tool input.
+   * If provided, will be called when an interactive tool requires input.
+   * Can be used to auto-respond to input requests.
+   */
+  onToolInput?: ToolInputHandler | undefined;
+
+  /**
+   * Timeout in milliseconds for interactive tool input.
+   * Overrides colony default. If not set, uses colony default or waits indefinitely.
+   */
+  inputTimeoutMs?: number | undefined;
 }
 
 /**
@@ -258,6 +290,9 @@ export interface ResolvedDroneConfig {
   shell: string;
   env: Record<string, string>;
   metadata: Record<string, unknown>;
+  interactiveTools: string[];
+  onToolInput: ToolInputHandler | undefined;
+  inputTimeoutMs: number | undefined;
 }
 
 /**
@@ -349,6 +384,71 @@ export interface ToolEndEvent {
    */
   timestamp: Date;
 }
+
+/**
+ * Tool input event for interactive tools (e.g., AskUserQuestion, ExitPlanMode).
+ * Emitted when a tool requires user input before it can complete.
+ */
+export interface ToolInputEvent {
+  /**
+   * Unique event ID for responding to this input request.
+   */
+  readonly id: string;
+
+  /**
+   * SDK tool call ID.
+   */
+  readonly toolId: string;
+
+  /**
+   * Name of the tool requesting input (e.g., 'AskUserQuestion').
+   */
+  readonly tool: string;
+
+  /**
+   * Tool input data. Structure depends on the tool:
+   * - AskUserQuestion: { questions: Array<{ question, header, options, multiSelect }> }
+   * - ExitPlanMode: { plan: string }
+   */
+  readonly input: Record<string, unknown>;
+
+  /**
+   * When this input request was created.
+   */
+  readonly timestamp: Date;
+
+  /**
+   * Timeout in milliseconds for this input request (if configured).
+   */
+  readonly timeoutMs: number | undefined;
+
+  /**
+   * Whether a response has already been provided.
+   */
+  readonly responded: boolean;
+
+  /**
+   * Provide a response to this input request.
+   * For AskUserQuestion: { answers: Record<string, string> }
+   * @throws Error if already responded
+   */
+  respond(result: Record<string, unknown>): void;
+
+  /**
+   * Skip this input request without providing a response.
+   * @param reason - Optional reason for skipping
+   * @throws Error if already responded
+   */
+  skip(reason?: string): void;
+}
+
+/**
+ * Handler callback for interactive tool input.
+ * Called when a tool requires user input.
+ */
+export type ToolInputHandler = (
+  event: ToolInputEvent
+) => Promise<Record<string, unknown>> | Record<string, unknown> | undefined;
 
 /**
  * Session completion event.
@@ -465,6 +565,12 @@ export interface DroneEvents {
    * Emitted when a tool finishes executing.
    */
   "tool:end": [data: ToolEndEvent];
+
+  /**
+   * Emitted when an interactive tool requires user input.
+   * The event contains methods to respond or skip the input request.
+   */
+  "tool:input": [event: ToolInputEvent];
 
   /**
    * Emitted when the drone status changes.

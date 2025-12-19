@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Drone } from "../src/drone";
+import type { ToolInputEvent } from "../src/types";
+import type { SdkQueryOptions, SdkMessage } from "../src/sdk-adapters/types";
 import {
   setGlobalSdkQuery,
   createMockSdkQuery,
@@ -502,5 +504,235 @@ describe("Drone", () => {
     drone._setSessionIdForResume("resumed-session-123");
 
     expect(drone.sessionId).toBe("resumed-session-123");
+  });
+
+  describe("Interactive Tool Handling", () => {
+    /**
+     * Helper to create a mock SDK that triggers canUseTool for interactive tools.
+     */
+    function createInteractiveMock(
+      toolName: string,
+      toolInput: Record<string, unknown>,
+      finalMessages: SdkMessage[] = []
+    ) {
+      return async function* (_prompt: string, options: SdkQueryOptions) {
+        // Yield init message
+        yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+
+        // If canUseTool is provided and this is an interactive tool, call it
+        if (options.onToolInput && options.interactiveTools?.includes(toolName)) {
+          // Call the onToolInput callback (simulating SDK's canUseTool)
+          const response = await options.onToolInput(toolName, toolInput);
+
+          // Yield the tool result with merged response
+          yield {
+            type: "assistant" as const,
+            uuid: "msg-1",
+            message: {
+              content: [
+                {
+                  type: "text",
+                  text: `Tool ${toolName} completed with answers: ${JSON.stringify(response)}`,
+                },
+              ],
+            },
+          };
+        }
+
+        // Yield any additional messages
+        for (const msg of finalMessages) {
+          yield msg;
+        }
+      };
+    }
+
+    it("should emit tool:input event for interactive tools", async () => {
+      const toolInput = {
+        questions: [
+          {
+            question: "Which database should we use?",
+            header: "Database",
+            options: [
+              { label: "PostgreSQL", description: "Relational" },
+              { label: "MongoDB", description: "Document" },
+            ],
+            multiSelect: false,
+          },
+        ],
+      };
+
+      setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", toolInput));
+
+      const drone = new Drone("test-id", { cwd: "/test", interactiveTools: ["AskUserQuestion"] });
+
+      const toolInputHandler = vi.fn();
+      const statusHandler = vi.fn();
+
+      drone.on("tool:input", toolInputHandler);
+      drone.on("status", statusHandler);
+
+      // Start buzz - it will wait for tool input
+      const buzzPromise = drone.buzz("Ask me something");
+
+      // Wait for the event to be emitted
+      await vi.waitFor(() => {
+        expect(toolInputHandler).toHaveBeenCalled();
+      });
+
+      // Verify the event
+      const event = toolInputHandler.mock.calls[0]?.[0] as ToolInputEvent;
+      expect(event.tool).toBe("AskUserQuestion");
+      expect(event.input).toEqual(toolInput);
+      expect(event.responded).toBe(false);
+
+      // Verify status changed to awaiting_input
+      expect(statusHandler).toHaveBeenCalledWith("awaiting_input");
+
+      // Respond to the event
+      event.respond({ answers: { "Which database should we use?": "PostgreSQL" } });
+
+      // Wait for buzz to complete
+      await buzzPromise;
+
+      expect(event.responded).toBe(true);
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should throw when responding to tool:input more than once", async () => {
+      setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+      const drone = new Drone("test-id", { cwd: "/test", interactiveTools: ["AskUserQuestion"] });
+
+      const toolInputHandler = vi.fn();
+      drone.on("tool:input", toolInputHandler);
+
+      const buzzPromise = drone.buzz("Ask");
+
+      await vi.waitFor(() => {
+        expect(toolInputHandler).toHaveBeenCalled();
+      });
+
+      const event = toolInputHandler.mock.calls[0]?.[0] as ToolInputEvent;
+
+      // First respond should work
+      event.respond({ answers: {} });
+
+      // Second respond should throw
+      expect(() => {
+        event.respond({ answers: {} });
+      }).toThrow("Cannot respond to tool input event more than once");
+
+      await buzzPromise;
+    });
+
+    it("should reject buzz when tool:input is skipped", async () => {
+      setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+      const drone = new Drone("test-id", { cwd: "/test", interactiveTools: ["AskUserQuestion"] });
+
+      const toolInputHandler = vi.fn();
+      drone.on("tool:input", toolInputHandler);
+
+      const buzzPromise = drone.buzz("Ask");
+
+      await vi.waitFor(() => {
+        expect(toolInputHandler).toHaveBeenCalled();
+      });
+
+      const event = toolInputHandler.mock.calls[0]?.[0] as ToolInputEvent;
+
+      // Skip the event
+      event.skip("User cancelled");
+
+      // Buzz should reject
+      await expect(buzzPromise).rejects.toThrow("User cancelled");
+    });
+
+    it("should auto-respond when onToolInput callback is provided", async () => {
+      setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+      const onToolInputCallback = vi.fn().mockReturnValue({ answers: { q: "Auto answer" } });
+
+      const drone = new Drone("test-id", {
+        cwd: "/test",
+        interactiveTools: ["AskUserQuestion"],
+        onToolInput: onToolInputCallback,
+      });
+
+      await drone.buzz("Ask");
+
+      // The callback should have been called
+      expect(onToolInputCallback).toHaveBeenCalledOnce();
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should timeout when inputTimeoutMs is configured", async () => {
+      setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+      const drone = new Drone("test-id", {
+        cwd: "/test",
+        interactiveTools: ["AskUserQuestion"],
+        inputTimeoutMs: 50, // 50ms timeout
+      });
+
+      const toolInputHandler = vi.fn();
+      drone.on("tool:input", toolInputHandler);
+
+      const buzzPromise = drone.buzz("Ask");
+
+      await vi.waitFor(() => {
+        expect(toolInputHandler).toHaveBeenCalled();
+      });
+
+      // Don't respond - let it timeout
+      await expect(buzzPromise).rejects.toThrow("Interactive tool input timed out after 50ms");
+    });
+
+    it("should reject pending input on interrupt", async () => {
+      setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+      const drone = new Drone("test-id", { cwd: "/test", interactiveTools: ["AskUserQuestion"] });
+
+      const toolInputHandler = vi.fn();
+      drone.on("tool:input", toolInputHandler);
+
+      const buzzPromise = drone.buzz("Ask");
+
+      await vi.waitFor(() => {
+        expect(toolInputHandler).toHaveBeenCalled();
+      });
+
+      // Interrupt while waiting for input
+      drone.interrupt();
+
+      await expect(buzzPromise).rejects.toThrow("Operation interrupted");
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should use colony defaults for interactiveTools", () => {
+      const drone = new Drone(
+        "test-id",
+        { cwd: "/test" },
+        { interactiveTools: ["AskUserQuestion", "ExitPlanMode"] }
+      );
+
+      // Access private config to verify
+      // @ts-expect-error - accessing private property for testing
+      const config = drone._config;
+      expect(config.interactiveTools).toEqual(["AskUserQuestion", "ExitPlanMode"]);
+    });
+
+    it("should override colony defaults with drone config for interactiveTools", () => {
+      const drone = new Drone(
+        "test-id",
+        { cwd: "/test", interactiveTools: ["CustomTool"] },
+        { interactiveTools: ["AskUserQuestion"] }
+      );
+
+      // Access private config to verify
+      // @ts-expect-error - accessing private property for testing
+      const config = drone._config;
+      expect(config.interactiveTools).toEqual(["CustomTool"]);
+    });
   });
 });

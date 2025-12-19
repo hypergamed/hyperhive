@@ -74,12 +74,33 @@ export class InMemoryHistoryStore implements HistoryStore {
     const item = items[index];
     if (!item) return Promise.resolve();
 
-    // Only tool items can be updated
+    // Only tool and tool_input items can be updated
     if (item.type === "tool") {
-      items[index] = {
-        ...item,
-        ...updates,
-      };
+      // Type-safe update for tool execution items
+      const updatedItem = { ...item };
+      if (updates.status !== undefined) {
+        updatedItem.status = updates.status as typeof item.status;
+      }
+      if (updates.result !== undefined) {
+        updatedItem.result = updates.result;
+      }
+      if (updates.durationMs !== undefined) {
+        updatedItem.durationMs = updates.durationMs;
+      }
+      items[index] = updatedItem;
+    } else if (item.type === "tool_input") {
+      // Type-safe update for tool input items
+      const updatedItem = { ...item };
+      if (updates.status !== undefined) {
+        updatedItem.status = updates.status as typeof item.status;
+      }
+      if (updates.result !== undefined) {
+        updatedItem.result = updates.result;
+      }
+      if (updates.durationMs !== undefined) {
+        updatedItem.durationMs = updates.durationMs;
+      }
+      items[index] = updatedItem;
     }
     return Promise.resolve();
   }

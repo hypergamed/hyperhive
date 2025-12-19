@@ -91,9 +91,56 @@ export interface ToolExecutionItem extends BaseHistoryItem {
 }
 
 /**
+ * Tool input request status.
+ */
+export type ToolInputStatus = "pending" | "responded" | "skipped" | "timeout";
+
+/**
+ * Interactive tool input request record.
+ * Tracks when a tool (e.g., AskUserQuestion) requires user input.
+ */
+export interface ToolInputItem extends BaseHistoryItem {
+  type: "tool_input";
+
+  /**
+   * SDK tool call ID.
+   */
+  toolId: string;
+
+  /**
+   * Name of the tool requesting input (e.g., 'AskUserQuestion').
+   */
+  tool: string;
+
+  /**
+   * Tool input data. Structure depends on the tool.
+   */
+  input: Record<string, unknown>;
+
+  /**
+   * Current status of the input request.
+   */
+  status: ToolInputStatus;
+
+  /**
+   * User's response (available when status is 'responded').
+   */
+  result?: unknown;
+
+  /**
+   * How long the user took to respond in milliseconds (available when completed).
+   */
+  durationMs?: number;
+}
+
+/**
  * Union type for all history items.
  */
-export type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem;
+export type HistoryItem =
+  | UserMessageItem
+  | AssistantMessageItem
+  | ToolExecutionItem
+  | ToolInputItem;
 
 /**
  * Type discriminator for history items.
@@ -184,12 +231,22 @@ export interface GetHistoryResult {
 }
 
 /**
- * Partial update for a history item.
- * Used primarily for updating tool execution status.
+ * Partial update for a tool execution history item.
  */
-export type HistoryItemUpdate = Partial<
+export type ToolExecutionUpdate = Partial<
   Pick<ToolExecutionItem, "status" | "result" | "durationMs">
 >;
+
+/**
+ * Partial update for a tool input history item.
+ */
+export type ToolInputUpdate = Partial<Pick<ToolInputItem, "status" | "result" | "durationMs">>;
+
+/**
+ * Partial update for a history item.
+ * Used for updating tool execution or tool input status.
+ */
+export type HistoryItemUpdate = ToolExecutionUpdate | ToolInputUpdate;
 
 /**
  * History store interface.

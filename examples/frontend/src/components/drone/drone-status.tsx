@@ -14,12 +14,14 @@ const statusConfig: Record<
   idle: { variant: "default", label: "Idle" },
   thinking: { variant: "info", label: "Thinking" },
   tool_running: { variant: "warning", label: "Running Tool" },
+  awaiting_input: { variant: "info", label: "Awaiting Input" },
   error: { variant: "error", label: "Error" },
 };
 
 export function DroneStatus({ status, showLabel = true }: DroneStatusProps) {
   const config = statusConfig[status];
-  const isActive = status === "thinking" || status === "tool_running";
+  const isActive =
+    status === "thinking" || status === "tool_running" || status === "awaiting_input";
 
   return (
     <Badge variant={config.variant} dot={!isActive}>

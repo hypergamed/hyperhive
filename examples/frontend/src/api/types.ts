@@ -8,7 +8,7 @@ export type Model = "sonnet" | "opus" | "haiku";
 
 export type PermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "plan";
 
-export type DroneStatus = "idle" | "thinking" | "tool_running" | "error";
+export type DroneStatus = "idle" | "thinking" | "tool_running" | "awaiting_input" | "error";
 
 // ==================== Message Types ====================
 
@@ -46,11 +46,21 @@ export interface CompleteEvent {
   timestamp: string;
 }
 
+export interface ToolInputEvent {
+  id: string;
+  toolId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  timeoutMs?: number;
+}
+
 // ==================== History Types ====================
 
-export type HistoryItemType = "user" | "assistant" | "tool";
+export type HistoryItemType = "user" | "assistant" | "tool" | "tool_input";
 
 export type ToolExecutionStatus = "running" | "success" | "error";
+
+export type ToolInputStatus = "pending" | "responded" | "skipped" | "timeout";
 
 interface BaseHistoryItem {
   id: string;
@@ -77,7 +87,21 @@ export interface ToolExecutionItem extends BaseHistoryItem {
   durationMs?: number;
 }
 
-export type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem;
+export interface ToolInputHistoryItem extends BaseHistoryItem {
+  type: "tool_input";
+  toolId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  status: ToolInputStatus;
+  result?: Record<string, unknown>;
+  durationMs?: number;
+}
+
+export type HistoryItem =
+  | UserMessageItem
+  | AssistantMessageItem
+  | ToolExecutionItem
+  | ToolInputHistoryItem;
 
 export interface GetHistoryOptions {
   types?: HistoryItemType[];
@@ -159,7 +183,9 @@ export interface ErrorResponse {
 export type ClientMessage =
   | { type: "buzz"; content: string }
   | { type: "interrupt" }
-  | { type: "ping" };
+  | { type: "ping" }
+  | { type: "tool:respond"; id: string; result: Record<string, unknown> }
+  | { type: "tool:skip"; id: string; reason?: string };
 
 export type ServerMessage =
   | { type: "connected"; droneId: string; sessionId: string | undefined }
@@ -167,6 +193,7 @@ export type ServerMessage =
   | { type: "message:partial"; chunk: string }
   | { type: "tool:start"; data: ToolStartEvent }
   | { type: "tool:end"; data: ToolEndEvent }
+  | { type: "tool:input"; data: ToolInputEvent }
   | { type: "status"; status: DroneStatus }
   | { type: "complete"; data: CompleteEvent }
   | { type: "error"; error: string; code?: string }
@@ -193,12 +220,46 @@ export interface ToolExecution {
   timestamp: Date;
 }
 
-/** A chat item is either a message or a tool execution */
+export interface ToolInputExecution {
+  id: string;
+  toolId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  status: ToolInputStatus;
+  result?: Record<string, unknown>;
+  timestamp: Date;
+  timeoutMs?: number;
+}
+
+/** A chat item is either a message, a tool execution, or a tool input request */
 export type ChatItem =
   | { kind: "message"; data: ChatMessage }
-  | { kind: "tool"; data: ToolExecution };
+  | { kind: "tool"; data: ToolExecution }
+  | { kind: "tool_input"; data: ToolInputExecution };
 
 export interface ConnectionState {
   status: "disconnected" | "connecting" | "connected" | "error";
   error?: string;
+}
+
+// ==================== AskUserQuestion Types ====================
+
+export interface AskUserQuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface AskUserQuestionQuestion {
+  question: string;
+  header: string;
+  options: AskUserQuestionOption[];
+  multiSelect: boolean;
+}
+
+export interface AskUserQuestionInput {
+  questions: AskUserQuestionQuestion[];
+}
+
+export interface AskUserQuestionResponse {
+  answers: Record<string, string>; // question text -> selected label(s), comma-separated for multi
 }

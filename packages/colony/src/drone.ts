@@ -4,6 +4,7 @@ import type {
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
+  ToolInputEvent,
   CompleteEvent,
   ResolvedDroneConfig,
   Model,
@@ -14,7 +15,7 @@ import type {
 import { createTypedEmitter } from "./types";
 import type { SdkMessage } from "./sdk-adapters/types";
 import { getSdkQuery } from "./sdk-adapters/claude-agent-sdk-adapter";
-import type { HistoryStore } from "./history/types";
+import type { HistoryStore, ToolInputItem } from "./history/types";
 
 /**
  * Generates a unique ID for messages and tool calls.
@@ -59,6 +60,12 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   private _totalOutputTokens = 0;
   private readonly _historyStore: HistoryStore | undefined;
 
+  // Interactive tool input handling
+  private _inputResolver: ((result: Record<string, unknown>) => void) | undefined;
+  private _inputRejecter: ((error: Error) => void) | undefined;
+  private _inputTimeoutId: ReturnType<typeof setTimeout> | undefined;
+  private _currentInputEventId: string | undefined;
+
   constructor(
     id: string,
     config: DroneConfig,
@@ -90,6 +97,10 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
         ...config.env,
       },
       metadata: config.metadata ?? {},
+      // Interactive tool config
+      interactiveTools: config.interactiveTools ?? defaults?.interactiveTools ?? [],
+      onToolInput: config.onToolInput,
+      inputTimeoutMs: config.inputTimeoutMs ?? defaults?.inputTimeoutMs,
     };
   }
 
@@ -129,6 +140,175 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    */
   get model(): Model {
     return this._config.model;
+  }
+
+  /**
+   * Handles interactive tool input.
+   * Called by the SDK adapter when canUseTool is invoked for an interactive tool.
+   *
+   * @param toolName - Name of the tool (e.g., 'AskUserQuestion')
+   * @param input - Tool input data
+   * @returns User's response to merge into updatedInput
+   * @internal
+   */
+  private async handleInteractiveToolInput(
+    toolName: string,
+    input: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const eventId = generateId("input");
+    const toolId = generateId("tool"); // Generate a tool ID for this input request
+    const startTime = Date.now();
+    const timestamp = new Date();
+
+    // Track current input event
+    this._currentInputEventId = eventId;
+
+    // Create promise to wait for response
+    const responsePromise = new Promise<Record<string, unknown>>((resolve, reject) => {
+      this._inputResolver = resolve;
+      this._inputRejecter = reject;
+    });
+
+    // Set up timeout if configured
+    const timeoutMs = this._config.inputTimeoutMs;
+    if (timeoutMs !== undefined) {
+      this._inputTimeoutId = setTimeout(() => {
+        if (this._inputRejecter && this._currentInputEventId === eventId) {
+          const error = new Error(`Interactive tool input timed out after ${String(timeoutMs)}ms`);
+          this._inputRejecter(error);
+          this.cleanupInputHandling();
+
+          // Update history with timeout status
+          if (this._historyStore) {
+            void this._historyStore.update(this.id, eventId, {
+              status: "timeout",
+              durationMs: Date.now() - startTime,
+            });
+          }
+        }
+      }, timeoutMs);
+    }
+
+    // Track response state
+    let responded = false;
+
+    // Create the event object
+    const event: ToolInputEvent = {
+      id: eventId,
+      toolId,
+      tool: toolName,
+      input,
+      timestamp,
+      timeoutMs: this._config.inputTimeoutMs,
+      get responded() {
+        return responded;
+      },
+      respond: (result: Record<string, unknown>) => {
+        if (responded) {
+          throw new Error("Cannot respond to tool input event more than once");
+        }
+        responded = true;
+
+        if (this._inputResolver && this._currentInputEventId === eventId) {
+          this._inputResolver(result);
+          this.cleanupInputHandling();
+
+          // Update history with response
+          if (this._historyStore) {
+            void this._historyStore.update(this.id, eventId, {
+              status: "responded",
+              result,
+              durationMs: Date.now() - startTime,
+            });
+          }
+        }
+      },
+      skip: (reason?: string) => {
+        if (responded) {
+          throw new Error("Cannot skip tool input event after responding");
+        }
+        responded = true;
+
+        if (this._inputRejecter && this._currentInputEventId === eventId) {
+          const error = new Error(reason ?? "Tool input was skipped");
+          this._inputRejecter(error);
+          this.cleanupInputHandling();
+
+          // Update history with skipped status
+          if (this._historyStore) {
+            void this._historyStore.update(this.id, eventId, {
+              status: "skipped",
+              durationMs: Date.now() - startTime,
+            });
+          }
+        }
+      },
+    };
+
+    // Change status
+    this.setStatus("awaiting_input");
+
+    // Record to history
+    if (this._historyStore) {
+      const historyItem: ToolInputItem = {
+        type: "tool_input",
+        id: eventId,
+        droneId: this.id,
+        toolId,
+        tool: toolName,
+        input,
+        status: "pending",
+        timestamp,
+      };
+      void this._historyStore.append(historyItem);
+    }
+
+    // Emit event
+    this.emit("tool:input", event);
+
+    // If onToolInput callback is configured, call it
+    if (this._config.onToolInput) {
+      try {
+        const callbackResult = await Promise.resolve(this._config.onToolInput(event));
+        // If callback returned a result and event hasn't been responded to yet, use it
+        if (callbackResult !== undefined && !event.responded) {
+          event.respond(callbackResult);
+        }
+      } catch (error) {
+        // If callback threw and event hasn't been responded to, skip with error
+        if (!event.responded) {
+          const message = error instanceof Error ? error.message : String(error);
+          event.skip(`onToolInput callback error: ${message}`);
+        }
+      }
+    }
+
+    // Wait for response
+    try {
+      const result = await responsePromise;
+      // Restore status to thinking after getting response
+      this.setStatus("thinking");
+      return result;
+    } catch (error) {
+      // Only restore status to thinking if not already idle (from interrupt)
+      if (this._status !== "idle") {
+        this.setStatus("thinking");
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Cleans up input handling state.
+   */
+  private cleanupInputHandling(): void {
+    if (this._inputTimeoutId !== undefined) {
+      clearTimeout(this._inputTimeoutId);
+      this._inputTimeoutId = undefined;
+    }
+    this._inputResolver = undefined;
+    this._inputRejecter = undefined;
+    this._currentInputEventId = undefined;
   }
 
   /**
@@ -188,6 +368,14 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
         resume: this._sessionId,
         shell: this._config.shell,
         env: this._config.env,
+        // Interactive tool handling
+        interactiveTools:
+          this._config.interactiveTools.length > 0 ? this._config.interactiveTools : undefined,
+        onToolInput:
+          this._config.interactiveTools.length > 0
+            ? (toolName: string, input: Record<string, unknown>) =>
+                this.handleInteractiveToolInput(toolName, input)
+            : undefined,
       });
 
       for await (const message of response) {
@@ -232,10 +420,18 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       }
     } catch (error) {
       success = false;
-      this.setStatus("error");
-
       const err = error instanceof Error ? error : new Error(String(error));
-      this.emit("error", err);
+
+      // Check if this is an interrupt error (status already set to idle by interrupt())
+      // Cast through unknown to avoid TypeScript control flow narrowing
+      // (interrupt() can change _status from another call context)
+      const currentStatus = this._status as unknown as DroneStatus;
+      const isInterrupt = currentStatus === "idle" && err.message === "Operation interrupted";
+
+      if (!isInterrupt) {
+        this.setStatus("error");
+        this.emit("error", err);
+      }
 
       // Emit complete event before throwing (with success: false)
       const completeEvent: CompleteEvent = {
@@ -514,6 +710,12 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       return;
     }
 
+    // Reject pending input if waiting
+    if (this._inputRejecter) {
+      this._inputRejecter(new Error("Operation interrupted"));
+      this.cleanupInputHandling();
+    }
+
     if (this._abortController) {
       this._abortController.abort();
     }
@@ -526,6 +728,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    */
   retire(): void {
     this.interrupt();
+    this.cleanupInputHandling();
     this.removeAllListeners();
     this._currentToolStartTime.clear();
     this._currentToolInputs.clear();

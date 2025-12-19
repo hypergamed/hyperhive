@@ -57,6 +57,26 @@ export async function createDefaultSdkQuery(): Promise<SdkQueryFunction> {
         }
         if (options.resume) sdkOptions["resume"] = options.resume;
 
+        // Add canUseTool callback for interactive tools
+        if (options.interactiveTools?.length && options.onToolInput) {
+          const interactiveTools = options.interactiveTools;
+          const onToolInput = options.onToolInput;
+
+          sdkOptions["canUseTool"] = async (
+            toolName: string,
+            input: Record<string, unknown>
+          ): Promise<{ behavior: "allow"; updatedInput: Record<string, unknown> }> => {
+            if (interactiveTools.includes(toolName)) {
+              // Get user response via callback (blocks until user responds)
+              const userResponse = await onToolInput(toolName, input);
+              // Merge user response into input
+              return { behavior: "allow", updatedInput: { ...input, ...userResponse } };
+            }
+            // Allow non-interactive tools to proceed normally
+            return { behavior: "allow", updatedInput: input };
+          };
+        }
+
         const response = queryFn({
           prompt,
           options: sdkOptions,

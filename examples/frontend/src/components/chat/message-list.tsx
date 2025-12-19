@@ -2,12 +2,15 @@ import { useEffect, useRef } from "react";
 import type { ChatItem } from "../../api/types";
 import { MessageItem } from "./message-item";
 import { InlineToolItem } from "./inline-tool-item";
+import { AskQuestionItem } from "./ask-question-item";
 
 interface MessageListProps {
   items: ChatItem[];
+  respondToToolInput: (id: string, result: Record<string, unknown>) => void;
+  skipToolInput: (id: string, reason?: string) => void;
 }
 
-export function MessageList({ items }: MessageListProps) {
+export function MessageList({ items, respondToToolInput, skipToolInput }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,13 +41,23 @@ export function MessageList({ items }: MessageListProps) {
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-2">
-      {items.map((item) =>
-        item.kind === "message" ? (
-          <MessageItem key={item.data.id} message={item.data} />
-        ) : (
-          <InlineToolItem key={item.data.id} tool={item.data} />
-        )
-      )}
+      {items.map((item) => {
+        if (item.kind === "message") {
+          return <MessageItem key={item.data.id} message={item.data} />;
+        }
+        if (item.kind === "tool") {
+          return <InlineToolItem key={item.data.id} tool={item.data} />;
+        }
+        // item.kind === "tool_input"
+        return (
+          <AskQuestionItem
+            key={item.data.id}
+            toolInput={item.data}
+            onRespond={respondToToolInput}
+            onSkip={skipToolInput}
+          />
+        );
+      })}
       <div ref={bottomRef} />
     </div>
   );

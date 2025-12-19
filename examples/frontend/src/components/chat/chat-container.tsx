@@ -24,6 +24,8 @@ export function ChatContainer({ droneId }: ChatContainerProps) {
     sendMessage,
     interrupt,
     clearMessages,
+    respondToToolInput,
+    skipToolInput,
   } = useChat({
     droneId,
     onStatusChange: (status) => {
@@ -68,7 +70,11 @@ export function ChatContainer({ droneId }: ChatContainerProps) {
       </div>
 
       {/* Messages */}
-      <MessageList items={items} />
+      <MessageList
+        items={items}
+        respondToToolInput={respondToToolInput}
+        skipToolInput={skipToolInput}
+      />
 
       {/* Input */}
       <ChatInput

@@ -8,6 +8,19 @@
 import type { PermissionMode, McpServerConfig } from "../types";
 
 /**
+ * Callback for handling interactive tool input.
+ * Called when canUseTool is invoked for an interactive tool.
+ *
+ * @param toolName - Name of the tool (e.g., 'AskUserQuestion')
+ * @param input - Tool input data
+ * @returns User's response to merge into updatedInput
+ */
+export type OnToolInputCallback = (
+  toolName: string,
+  input: Record<string, unknown>
+) => Promise<Record<string, unknown>>;
+
+/**
  * Options for a query to an SDK.
  */
 export interface SdkQueryOptions {
@@ -20,6 +33,18 @@ export interface SdkQueryOptions {
   resume?: string | undefined;
   shell: string;
   env: Record<string, string>;
+
+  /**
+   * Tools that require user input (e.g., 'AskUserQuestion', 'ExitPlanMode').
+   * When these tools are called, the onToolInput callback is invoked.
+   */
+  interactiveTools?: string[] | undefined;
+
+  /**
+   * Callback for handling interactive tool input.
+   * Called when canUseTool is invoked for an interactive tool.
+   */
+  onToolInput?: OnToolInputCallback | undefined;
 }
 
 /**

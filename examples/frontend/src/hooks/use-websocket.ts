@@ -6,6 +6,7 @@ import type {
   AssistantMessage,
   ToolStartEvent,
   ToolEndEvent,
+  ToolInputEvent,
   CompleteEvent,
   DroneStatus,
 } from "../api/types";
@@ -17,6 +18,7 @@ export interface UseWebSocketOptions {
   onPartial?: (chunk: string) => void;
   onToolStart?: (event: ToolStartEvent) => void;
   onToolEnd?: (event: ToolEndEvent) => void;
+  onToolInput?: (event: ToolInputEvent) => void;
   onComplete?: (event: CompleteEvent) => void;
   onError?: (error: string) => void;
   onStatusChange?: (status: DroneStatus) => void;
@@ -30,6 +32,8 @@ export interface UseWebSocketResult {
   disconnect: () => void;
   buzz: (content: string) => void;
   interrupt: () => void;
+  respondToToolInput: (id: string, result: Record<string, unknown>) => void;
+  skipToolInput: (id: string, reason?: string) => void;
 }
 
 export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
@@ -40,6 +44,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     onPartial,
     onToolStart,
     onToolEnd,
+    onToolInput,
     onComplete,
     onError,
     onStatusChange,
@@ -53,6 +58,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     onPartial,
     onToolStart,
     onToolEnd,
+    onToolInput,
     onComplete,
     onError,
     onStatusChange,
@@ -66,6 +72,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
       onPartial,
       onToolStart,
       onToolEnd,
+      onToolInput,
       onComplete,
       onError,
       onStatusChange,
@@ -76,6 +83,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     onPartial,
     onToolStart,
     onToolEnd,
+    onToolInput,
     onComplete,
     onError,
     onStatusChange,
@@ -100,6 +108,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
         break;
       case "tool:end":
         callbacks.onToolEnd?.(message.data);
+        break;
+      case "tool:input":
+        callbacks.onToolInput?.(message.data);
         break;
       case "status":
         callbacks.onStatusChange?.(message.status);
@@ -150,6 +161,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     clientRef.current?.interrupt();
   }, []);
 
+  const respondToToolInput = useCallback((id: string, result: Record<string, unknown>) => {
+    clientRef.current?.respondToToolInput(id, result);
+  }, []);
+
+  const skipToolInput = useCallback((id: string, reason?: string) => {
+    clientRef.current?.skipToolInput(id, reason);
+  }, []);
+
   // Auto-connect on mount
   useEffect(() => {
     if (autoConnect) {
@@ -168,5 +187,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     disconnect,
     buzz,
     interrupt,
+    respondToToolInput,
+    skipToolInput,
   };
 }

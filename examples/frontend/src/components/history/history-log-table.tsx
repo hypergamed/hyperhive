@@ -62,18 +62,23 @@ const typeConfig = {
   user: { variant: "default" as const, label: "User" },
   assistant: { variant: "cyan" as const, label: "Assistant" },
   tool: { variant: "magenta" as const, label: "Tool" },
+  tool_input: { variant: "info" as const, label: "Input" },
 };
 
 const statusConfig = {
   running: { variant: "warning" as const, label: "Running" },
   success: { variant: "success" as const, label: "Success" },
   error: { variant: "error" as const, label: "Error" },
+  pending: { variant: "warning" as const, label: "Pending" },
+  responded: { variant: "success" as const, label: "Responded" },
+  skipped: { variant: "default" as const, label: "Skipped" },
+  timeout: { variant: "error" as const, label: "Timeout" },
 };
 
 function HistoryLogRow({ item }: HistoryLogRowProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const isTool = item.type === "tool";
+  const isToolOrInput = item.type === "tool" || item.type === "tool_input";
 
   return (
     <>
@@ -108,11 +113,13 @@ function HistoryLogRow({ item }: HistoryLogRowProps) {
         </td>
 
         {/* Tool Name */}
-        <td className="px-4 py-3 font-mono text-sm text-neon-cyan">{isTool ? item.tool : "-"}</td>
+        <td className="px-4 py-3 font-mono text-sm text-neon-cyan">
+          {isToolOrInput ? item.tool : "-"}
+        </td>
 
         {/* Status */}
         <td className="px-4 py-3">
-          {isTool ? (
+          {isToolOrInput ? (
             <Badge variant={statusConfig[item.status].variant} size="sm" dot>
               {statusConfig[item.status].label}
             </Badge>
@@ -123,7 +130,7 @@ function HistoryLogRow({ item }: HistoryLogRowProps) {
 
         {/* Duration */}
         <td className="px-4 py-3 text-sm text-text-secondary">
-          {isTool && item.durationMs !== undefined ? formatDuration(item.durationMs) : "-"}
+          {isToolOrInput && item.durationMs !== undefined ? formatDuration(item.durationMs) : "-"}
         </td>
 
         {/* Timestamp */}
