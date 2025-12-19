@@ -9,6 +9,8 @@ import type {
   ColonyEvents,
 } from "./types";
 import { createTypedEmitter } from "./types";
+import type { HistoryStore } from "./history/types";
+import { InMemoryHistoryStore } from "./history/in-memory-store";
 
 /**
  * Generates a unique drone ID.
@@ -49,6 +51,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   private readonly _agents: Record<string, AgentDefinition>;
   private readonly _hooks: ColonyHooks;
   private readonly _drones = new Map<string, Drone>();
+  private readonly _historyStore: HistoryStore;
 
   constructor(config?: ColonyConfig) {
     super();
@@ -56,6 +59,15 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     this._defaults = config?.defaults ?? {};
     this._agents = config?.agents ?? {};
     this._hooks = config?.hooks ?? {};
+    this._historyStore = config?.historyStore ?? new InMemoryHistoryStore();
+  }
+
+  /**
+   * Gets the history store used by this colony.
+   * Can be used by plugins (e.g., Fastify) to query history directly.
+   */
+  get historyStore(): HistoryStore {
+    return this._historyStore;
   }
 
   /**
@@ -95,7 +107,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
         ...finalConfig,
         agents: hasAgents ? mergedAgents : undefined,
       },
-      this._defaults
+      this._defaults,
+      this._historyStore
     );
 
     this._drones.set(id, drone);
@@ -151,7 +164,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
         ...finalConfig,
         agents: hasAgents ? mergedAgents : undefined,
       },
-      this._defaults
+      this._defaults,
+      this._historyStore
     );
 
     // Set the session ID so the drone resumes on first buzz
@@ -180,6 +194,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
   /**
    * Retires a Drone and removes it from tracking.
+   * Also deletes the drone's history from the history store.
    *
    * @param droneId - Drone ID to retire
    */
@@ -188,6 +203,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     if (drone) {
       drone.retire();
       this._drones.delete(droneId);
+      // Delete history (fire and forget)
+      void this._historyStore.delete(droneId);
       this.emit("drone:retired", droneId);
     }
   }

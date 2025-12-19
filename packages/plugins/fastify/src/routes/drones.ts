@@ -5,6 +5,7 @@ import type {
   ToolStartEvent,
   ToolEndEvent,
   CompleteEvent,
+  HistoryItemType,
 } from "@hyperhive/colony";
 import type {
   CreateDroneBody,
@@ -16,6 +17,8 @@ import type {
   HookContext,
   RouteRegistrationOptions,
   ToolExecutionInfo,
+  GetHistoryQuery,
+  HistoryResponse,
 } from "../types.js";
 
 /**
@@ -114,7 +117,7 @@ export function registerDroneRoutes(
     return colony.listDrones();
   });
 
-  // GET /drones/:id - Get drone info with messages
+  // GET /drones/:id - Get drone info (without history)
   fastify.get<{ Params: DroneIdParams; Reply: DroneInfoResponse | ErrorResponse }>(
     `${prefix}/:id`,
     async (request, reply) => {
@@ -132,10 +135,56 @@ export function registerDroneRoutes(
         status: drone.status,
         createdAt: drone.createdAt,
         metadata: drone.metadata,
-        messages: drone.getMessages(),
       };
 
       return response;
+    }
+  );
+
+  // GET /drones/:id/history - Get drone history with pagination
+  fastify.get<{
+    Params: DroneIdParams;
+    Querystring: GetHistoryQuery;
+    Reply: HistoryResponse | ErrorResponse;
+  }>(
+    `${prefix}/:id/history`,
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            types: { type: "string" },
+            limit: { type: "string" },
+            offset: { type: "string" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify);
+      const drone = colony.getDrone(request.params.id);
+
+      if (!drone) {
+        return reply.code(404).send({ error: "Drone not found" });
+      }
+
+      const { types, limit, offset } = request.query;
+
+      // Parse types from comma-separated string
+      const typesArray = types
+        ? (types.split(",").filter(Boolean) as HistoryItemType[])
+        : undefined;
+
+      const result = await colony.historyStore.getHistory(request.params.id, {
+        types: typesArray,
+        limit: limit ? parseInt(limit, 10) : undefined,
+        offset: offset ? parseInt(offset, 10) : undefined,
+      });
+
+      return {
+        items: result.items,
+        total: result.total,
+      };
     }
   );
 

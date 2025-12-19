@@ -94,6 +94,7 @@ interface ColonyConfig {
     env?: Record<string, string>;
   };
   agents?: Record<string, AgentDefinition>;
+  historyStore?: HistoryStore; // Custom history store (default: InMemoryHistoryStore)
   hooks?: {
     beforeHatch?: (config: DroneConfig) => DroneConfig | Promise<DroneConfig>;
     afterHatch?: (drone: Drone) => void | Promise<void>;
@@ -148,6 +149,69 @@ const drone = await colony.hatch({
 });
 ```
 
+### History Store
+
+The library automatically records conversation history (user prompts, assistant messages, and tool executions) using a `HistoryStore`. By default, `InMemoryHistoryStore` is used, but you can provide your own implementation for persistence.
+
+```typescript
+import { AIColony, InMemoryHistoryStore } from "@hyperhive/colony";
+
+// Default: uses InMemoryHistoryStore automatically
+const colony = new AIColony();
+
+// With custom options
+const colony = new AIColony({
+  historyStore: new InMemoryHistoryStore({
+    maxItemsPerDrone: 1000, // Limit items per drone (optional)
+  }),
+});
+
+// Access history for a drone
+const result = await colony.historyStore.getHistory(droneId, {
+  types: ["user", "assistant"], // Filter by type (optional)
+  limit: 50, // Pagination (optional)
+  offset: 0, // Pagination (optional)
+});
+
+console.log(result.items); // Array of history items
+console.log(result.total); // Total count (before pagination)
+```
+
+#### Custom History Store
+
+Implement the `HistoryStore` interface for custom persistence (e.g., Redis, PostgreSQL):
+
+```typescript
+import type {
+  HistoryStore,
+  HistoryItem,
+  GetHistoryOptions,
+  GetHistoryResult,
+} from "@hyperhive/colony";
+
+class RedisHistoryStore implements HistoryStore {
+  append(item: HistoryItem): Promise<void> {
+    /* ... */
+  }
+  update(droneId: string, itemId: string, updates: HistoryItemUpdate): Promise<void> {
+    /* ... */
+  }
+  getHistory(droneId: string, options?: GetHistoryOptions): Promise<GetHistoryResult> {
+    /* ... */
+  }
+  clear(droneId: string): Promise<void> {
+    /* ... */
+  }
+  delete(droneId: string): Promise<void> {
+    /* ... */
+  }
+}
+
+const colony = new AIColony({
+  historyStore: new RedisHistoryStore(),
+});
+```
+
 ## Events
 
 ### Drone Events
@@ -177,6 +241,9 @@ const drone = await colony.hatch({
 ```typescript
 class AIColony {
   constructor(config?: ColonyConfig);
+
+  // Properties
+  readonly historyStore: HistoryStore;
 
   // Drone management
   hatch(config: DroneConfig): Promise<Drone>;
@@ -256,6 +323,62 @@ interface CompleteEvent {
   };
   durationMs: number;
   timestamp: Date;
+}
+```
+
+### History Types
+
+```typescript
+type HistoryItemType = "user" | "assistant" | "tool";
+type ToolExecutionStatus = "running" | "success" | "error";
+
+interface UserMessageItem {
+  type: "user";
+  id: string;
+  droneId: string;
+  content: string;
+  timestamp: Date;
+}
+
+interface AssistantMessageItem {
+  type: "assistant";
+  id: string;
+  droneId: string;
+  content: string;
+  timestamp: Date;
+}
+
+interface ToolExecutionItem {
+  type: "tool";
+  id: string;
+  droneId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  status: ToolExecutionStatus;
+  result?: unknown;
+  durationMs?: number;
+  timestamp: Date;
+}
+
+type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem;
+
+interface GetHistoryOptions {
+  types?: HistoryItemType[];
+  limit?: number;
+  offset?: number;
+}
+
+interface GetHistoryResult {
+  items: HistoryItem[];
+  total: number;
+}
+
+interface HistoryStore {
+  append(item: HistoryItem): Promise<void>;
+  update(droneId: string, itemId: string, updates: HistoryItemUpdate): Promise<void>;
+  getHistory(droneId: string, options?: GetHistoryOptions): Promise<GetHistoryResult>;
+  clear(droneId: string): Promise<void>;
+  delete(droneId: string): Promise<void>;
 }
 ```
 

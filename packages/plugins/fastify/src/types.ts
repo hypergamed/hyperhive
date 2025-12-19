@@ -10,6 +10,8 @@ import type {
   CompleteEvent,
   Model,
   PermissionMode,
+  HistoryItem,
+  HistoryItemType,
 } from "@hyperhive/colony";
 
 // ==================== Plugin Options ====================
@@ -199,6 +201,26 @@ export interface ErrorResponse {
 export interface DroneIdParams {
   id: string;
 }
+
+/**
+ * Query params for history endpoint.
+ */
+export interface GetHistoryQuery {
+  types?: string;
+  limit?: string;
+  offset?: string;
+}
+
+/**
+ * Response for history endpoint.
+ */
+export interface HistoryResponse {
+  items: HistoryItem[];
+  total: number;
+}
+
+// Re-export history types for convenience
+export type { HistoryItem, HistoryItemType };
 
 // ==================== WebSocket Protocol Types ====================
 

@@ -14,6 +14,7 @@ import type {
 import { createTypedEmitter } from "./types";
 import type { SdkMessage } from "./sdk-adapters/types";
 import { getSdkQuery } from "./sdk-adapters/claude-agent-sdk-adapter";
+import type { HistoryStore } from "./history/types";
 
 /**
  * Generates a unique ID for messages and tool calls.
@@ -56,13 +57,20 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   private _buzzStartTime: number | undefined;
   private _totalInputTokens = 0;
   private _totalOutputTokens = 0;
+  private readonly _historyStore: HistoryStore | undefined;
 
-  constructor(id: string, config: DroneConfig, defaults?: ColonyDefaults) {
+  constructor(
+    id: string,
+    config: DroneConfig,
+    defaults?: ColonyDefaults,
+    historyStore?: HistoryStore
+  ) {
     super();
     this.id = id;
     this.cwd = config.cwd;
     this.metadata = config.metadata ?? {};
     this._createdAt = new Date();
+    this._historyStore = historyStore;
 
     // Merge defaults with drone-specific config
     this._config = {
@@ -149,6 +157,17 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     this._totalInputTokens = 0;
     this._totalOutputTokens = 0;
 
+    // Record user prompt to history
+    if (this._historyStore) {
+      void this._historyStore.append({
+        type: "user",
+        id: generateId("msg"),
+        droneId: this.id,
+        content: prompt,
+        timestamp: new Date(),
+      });
+    }
+
     this.setStatus("thinking");
 
     let currentMessageContent = "";
@@ -199,6 +218,17 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
         };
         this._messages.push(finalMessage);
         this.emit("message", finalMessage);
+
+        // Record assistant message to history
+        if (this._historyStore) {
+          void this._historyStore.append({
+            type: "assistant",
+            id: currentMessageId,
+            droneId: this.id,
+            content: currentMessageContent,
+            timestamp: finalMessage.timestamp,
+          });
+        }
       }
     } catch (error) {
       success = false;
@@ -266,6 +296,17 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
         };
         this._messages.push(previousMessage);
         this.emit("message", previousMessage);
+
+        // Record assistant message to history
+        if (this._historyStore) {
+          void this._historyStore.append({
+            type: "assistant",
+            id: currentId,
+            droneId: this.id,
+            content: previousContent,
+            timestamp: previousMessage.timestamp,
+          });
+        }
       }
       // Reset for new message
       ctx.setCurrentMessageContent("");
@@ -344,6 +385,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
         const toolId = block.id;
         const toolName = block.name;
         const input = block.input ?? {};
+        const timestamp = new Date();
 
         this._currentToolStartTime.set(toolId, Date.now());
         this._currentToolInputs.set(toolId, input);
@@ -353,10 +395,23 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
           id: toolId,
           tool: toolName,
           input,
-          timestamp: new Date(),
+          timestamp,
         };
 
         this.emit("tool:start", event);
+
+        // Record tool start to history
+        if (this._historyStore) {
+          void this._historyStore.append({
+            type: "tool",
+            id: toolId,
+            droneId: this.id,
+            tool: toolName,
+            input,
+            status: "running",
+            timestamp,
+          });
+        }
       }
     }
   }
@@ -440,6 +495,15 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     };
 
     this.emit("tool:end", event);
+
+    // Update tool in history with result
+    if (this._historyStore) {
+      void this._historyStore.update(this.id, toolId, {
+        status: isError ? "error" : "success",
+        result,
+        durationMs,
+      });
+    }
   }
 
   /**

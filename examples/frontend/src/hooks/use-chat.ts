@@ -1,5 +1,6 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { useWebSocket } from "./use-websocket";
+import { api } from "../api/client";
 import type {
   ChatItem,
   ChatMessage,
@@ -9,6 +10,7 @@ import type {
   ToolEndEvent,
   CompleteEvent,
   DroneStatus,
+  HistoryItem,
 } from "../api/types";
 
 export interface UseChatOptions {
@@ -28,6 +30,43 @@ export interface UseChatResult {
   clearMessages: () => void;
 }
 
+/**
+ * Converts a history item from the API to a ChatItem for display.
+ */
+function historyItemToChatItem(item: HistoryItem): ChatItem {
+  if (item.type === "user") {
+    const message: ChatMessage = {
+      id: item.id,
+      type: "user",
+      content: item.content,
+      timestamp: new Date(item.timestamp),
+    };
+    return { kind: "message", data: message };
+  }
+
+  if (item.type === "assistant") {
+    const message: ChatMessage = {
+      id: item.id,
+      type: "assistant",
+      content: item.content,
+      timestamp: new Date(item.timestamp),
+    };
+    return { kind: "message", data: message };
+  }
+
+  // Tool execution - conditionally include optional fields
+  const tool: ToolExecution = {
+    id: item.id,
+    tool: item.tool,
+    input: item.input,
+    status: item.status,
+    timestamp: new Date(item.timestamp),
+    ...(item.result !== undefined && { result: item.result }),
+    ...(item.durationMs !== undefined && { durationMs: item.durationMs }),
+  };
+  return { kind: "tool", data: tool };
+}
+
 export function useChat(options: UseChatOptions): UseChatResult {
   const { droneId, onStatusChange } = options;
 
@@ -37,9 +76,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
   const [lastUsage, setLastUsage] = useState<{ inputTokens: number; outputTokens: number } | null>(
     null
   );
+  const [historyLoaded, setHistoryLoaded] = useState(false);
 
   // Track current streaming message
   const streamingMessageRef = useRef<string>("");
+
+  // Track seen item IDs for deduplication
+  const seenIdsRef = useRef<Set<string>>(new Set());
 
   // Helper to find streaming message in items
   const findStreamingMessage = (chatItems: ChatItem[]): ChatMessage | undefined => {
@@ -80,6 +123,12 @@ export function useChat(options: UseChatOptions): UseChatResult {
   const handleMessage = useCallback((message: AssistantMessage) => {
     streamingMessageRef.current = "";
 
+    // Skip if already seen (from history)
+    if (seenIdsRef.current.has(message.id)) {
+      return;
+    }
+    seenIdsRef.current.add(message.id);
+
     setItems((prev) => {
       // Replace streaming message with final message
       const filtered = prev.filter((item) => !(item.kind === "message" && item.data.isStreaming));
@@ -95,6 +144,12 @@ export function useChat(options: UseChatOptions): UseChatResult {
   }, []);
 
   const handleToolStart = useCallback((event: ToolStartEvent) => {
+    // Check if this tool already exists (from history)
+    if (seenIdsRef.current.has(event.id)) {
+      return;
+    }
+    seenIdsRef.current.add(event.id);
+
     const newTool: ToolExecution = {
       id: event.id,
       tool: event.tool,
@@ -108,21 +163,26 @@ export function useChat(options: UseChatOptions): UseChatResult {
   }, []);
 
   const handleToolEnd = useCallback((event: ToolEndEvent) => {
-    // Update the existing tool item
+    // Update the existing tool item (may have been loaded from history as "running")
     setItems((prev) =>
-      prev.map((item) =>
-        item.kind === "tool" && item.data.id === event.id
-          ? {
-              kind: "tool",
-              data: {
-                ...item.data,
-                status: event.isError ? "error" : "success",
-                result: event.result,
-                durationMs: event.durationMs,
-              },
-            }
-          : item
-      )
+      prev.map((item) => {
+        if (item.kind !== "tool" || item.data.id !== event.id) {
+          return item;
+        }
+        // Skip update if already completed (loaded from history with final status)
+        if (item.data.status === "success" || item.data.status === "error") {
+          return item;
+        }
+        return {
+          kind: "tool",
+          data: {
+            ...item.data,
+            status: event.isError ? "error" : "success",
+            result: event.result,
+            durationMs: event.durationMs,
+          },
+        };
+      })
     );
   }, []);
 
@@ -175,17 +235,56 @@ export function useChat(options: UseChatOptions): UseChatResult {
     onInterrupted: handleInterrupted,
   });
 
+  // Load history when connected
+  useEffect(() => {
+    if (!isConnected || historyLoaded) {
+      return;
+    }
+
+    const loadHistory = async () => {
+      try {
+        const response = await api.getDroneHistory(droneId);
+
+        // Convert history items to chat items and track their IDs
+        const chatItems: ChatItem[] = [];
+        for (const item of response.items) {
+          seenIdsRef.current.add(item.id);
+          chatItems.push(historyItemToChatItem(item));
+        }
+
+        // Set items (replaces any existing items with historical ones)
+        setItems(chatItems);
+        setHistoryLoaded(true);
+
+        // Check if drone is currently processing (has running tools)
+        const hasRunningTools = response.items.some(
+          (item) => item.type === "tool" && item.status === "running"
+        );
+        if (hasRunningTools) {
+          setIsProcessing(true);
+        }
+      } catch (error) {
+        console.error("Failed to load history:", error);
+        setHistoryLoaded(true); // Prevent retry loop
+      }
+    };
+
+    void loadHistory();
+  }, [isConnected, historyLoaded, droneId]);
+
   const sendMessage = useCallback(
     (content: string) => {
       if (!content.trim() || !isConnected) return;
 
-      // Add user message
+      // Add user message with a local ID (server will use different ID)
+      const localId = `user-${String(Date.now())}`;
       const userMessage: ChatMessage = {
-        id: `user-${String(Date.now())}`,
+        id: localId,
         type: "user",
         content,
         timestamp: new Date(),
       };
+      seenIdsRef.current.add(localId);
       setItems((prev) => [...prev, { kind: "message", data: userMessage }]);
 
       setIsProcessing(true);
@@ -197,6 +296,8 @@ export function useChat(options: UseChatOptions): UseChatResult {
   const clearMessages = useCallback(() => {
     setItems([]);
     streamingMessageRef.current = "";
+    seenIdsRef.current.clear();
+    setHistoryLoaded(false);
   }, []);
 
   return {

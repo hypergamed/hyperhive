@@ -4,6 +4,8 @@ import type {
   BuzzDroneBody,
   BuzzResponse,
   ErrorResponse,
+  HistoryResponse,
+  GetHistoryOptions,
 } from "./types";
 
 const API_BASE = "/api/drones";
@@ -89,6 +91,26 @@ export const api = {
       method: "POST",
     });
     return handleResponse<{ success: boolean; status: string }>(response);
+  },
+
+  /**
+   * Get drone history with optional filtering and pagination.
+   */
+  async getDroneHistory(id: string, options?: GetHistoryOptions): Promise<HistoryResponse> {
+    const params = new URLSearchParams();
+    if (options?.types && options.types.length > 0) {
+      params.set("types", options.types.join(","));
+    }
+    if (options?.limit !== undefined) {
+      params.set("limit", String(options.limit));
+    }
+    if (options?.offset !== undefined) {
+      params.set("offset", String(options.offset));
+    }
+    const query = params.toString();
+    const url = `${API_BASE}/${id}/history${query ? `?${query}` : ""}`;
+    const response = await fetch(url);
+    return handleResponse<HistoryResponse>(response);
   },
 
   /**

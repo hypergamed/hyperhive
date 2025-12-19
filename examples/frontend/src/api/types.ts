@@ -46,6 +46,50 @@ export interface CompleteEvent {
   timestamp: string;
 }
 
+// ==================== History Types ====================
+
+export type HistoryItemType = "user" | "assistant" | "tool";
+
+export type ToolExecutionStatus = "running" | "success" | "error";
+
+interface BaseHistoryItem {
+  id: string;
+  droneId: string;
+  timestamp: string;
+}
+
+export interface UserMessageItem extends BaseHistoryItem {
+  type: "user";
+  content: string;
+}
+
+export interface AssistantMessageItem extends BaseHistoryItem {
+  type: "assistant";
+  content: string;
+}
+
+export interface ToolExecutionItem extends BaseHistoryItem {
+  type: "tool";
+  tool: string;
+  input: Record<string, unknown>;
+  status: ToolExecutionStatus;
+  result?: unknown;
+  durationMs?: number;
+}
+
+export type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem;
+
+export interface GetHistoryOptions {
+  types?: HistoryItemType[];
+  limit?: number;
+  offset?: number;
+}
+
+export interface HistoryResponse {
+  items: HistoryItem[];
+  total: number;
+}
+
 // ==================== REST API Types ====================
 
 export interface DroneInfo {
@@ -55,7 +99,6 @@ export interface DroneInfo {
   status: DroneStatus;
   createdAt: string;
   metadata: Record<string, unknown>;
-  messages?: AssistantMessage[];
 }
 
 export interface CreateDroneBody {

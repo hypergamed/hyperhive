@@ -2,6 +2,22 @@
 export { AIColony } from "./colony";
 export { Drone } from "./drone";
 
+// History
+export { InMemoryHistoryStore } from "./history/in-memory-store";
+export type {
+  HistoryStore,
+  HistoryItem,
+  HistoryItemType,
+  HistoryItemUpdate,
+  UserMessageItem,
+  AssistantMessageItem,
+  ToolExecutionItem,
+  ToolExecutionStatus,
+  GetHistoryOptions,
+  GetHistoryResult,
+} from "./history/types";
+export type { InMemoryHistoryStoreOptions } from "./history/in-memory-store";
+
 // SDK Adapter (for testing and custom implementations)
 export {
   setGlobalSdkQuery,

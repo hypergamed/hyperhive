@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import type { HistoryStore } from "./history/types";
 
 /**
  * Event map type - maps event names to their argument tuples.
@@ -172,6 +173,12 @@ export interface ColonyConfig {
    * Global lifecycle hooks.
    */
   hooks?: ColonyHooks;
+
+  /**
+   * History store for persisting conversation history.
+   * Defaults to InMemoryHistoryStore if not provided.
+   */
+  historyStore?: HistoryStore;
 }
 
 /**

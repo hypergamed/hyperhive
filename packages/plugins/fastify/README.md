@@ -53,7 +53,8 @@ await app.listen({ port: 3000 });
 | ------ | ------------------------ | -------------------------------------- |
 | POST   | `{prefix}`               | Create a new drone                     |
 | GET    | `{prefix}`               | List all drones                        |
-| GET    | `{prefix}/:id`           | Get drone info with messages           |
+| GET    | `{prefix}/:id`           | Get drone info                         |
+| GET    | `{prefix}/:id/history`   | Get conversation history (paginated)   |
 | DELETE | `{prefix}/:id`           | Retire a drone                         |
 | POST   | `{prefix}/:id/buzz`      | Send prompt (waits for completion)     |
 | POST   | `{prefix}/:id/interrupt` | Interrupt current operation            |
@@ -75,6 +76,67 @@ curl -X POST http://localhost:3000/api/drones \
 curl -X POST http://localhost:3000/api/drones/{id}/buzz \
   -H "Content-Type: application/json" \
   -d '{"prompt": "What files are in this directory?"}'
+```
+
+### Get History
+
+Retrieve conversation history with optional filtering and pagination.
+
+```bash
+# Get all history
+curl http://localhost:3000/api/drones/{id}/history
+
+# Filter by type (user, assistant, tool)
+curl "http://localhost:3000/api/drones/{id}/history?types=user,assistant"
+
+# With pagination
+curl "http://localhost:3000/api/drones/{id}/history?limit=50&offset=0"
+```
+
+**Query Parameters:**
+
+| Parameter | Type   | Description                                       |
+| --------- | ------ | ------------------------------------------------- |
+| `types`   | string | Comma-separated list: `user`, `assistant`, `tool` |
+| `limit`   | number | Maximum number of items to return                 |
+| `offset`  | number | Number of items to skip                           |
+
+**Response:**
+
+```typescript
+{
+  items: HistoryItem[];  // Array of history items
+  total: number;         // Total count (before pagination)
+}
+
+// HistoryItem is one of:
+interface UserMessageItem {
+  type: "user";
+  id: string;
+  droneId: string;
+  content: string;
+  timestamp: string;
+}
+
+interface AssistantMessageItem {
+  type: "assistant";
+  id: string;
+  droneId: string;
+  content: string;
+  timestamp: string;
+}
+
+interface ToolExecutionItem {
+  type: "tool";
+  id: string;
+  droneId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  status: "running" | "success" | "error";
+  result?: unknown;
+  durationMs?: number;
+  timestamp: string;
+}
 ```
 
 ## WebSocket Protocol
@@ -186,6 +248,16 @@ app.post("/custom/chat", async (request) => {
   const drone = await app.colony.hatch({ cwd: "/project" });
   await drone.buzz("Hello!");
   return { messages: drone.getMessages() };
+});
+
+// Access conversation history
+app.get("/custom/history/:droneId", async (request) => {
+  const { droneId } = request.params as { droneId: string };
+  const result = await app.colony.historyStore.getHistory(droneId, {
+    types: ["user", "assistant"],
+    limit: 100,
+  });
+  return result;
 });
 ```
 
