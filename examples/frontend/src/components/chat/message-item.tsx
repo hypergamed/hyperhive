@@ -1,5 +1,4 @@
 import type { ChatMessage } from "../../api/types";
-import { ToolList } from "../tools/tool-list";
 import { formatTime } from "../../utils/format";
 import { LoadingDots } from "../ui/spinner";
 import { MarkdownContent } from "./markdown-content";
@@ -54,9 +53,6 @@ export function MessageItem({ message }: MessageItemProps) {
             message.isStreaming && <LoadingDots />
           )}
         </div>
-
-        {/* Tools */}
-        {message.tools && message.tools.length > 0 && <ToolList tools={message.tools} />}
       </div>
     </div>
   );

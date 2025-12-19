@@ -17,7 +17,7 @@ export function ChatInput({ onSend, onInterrupt, isProcessing, isConnected }: Ch
     const textarea = textareaRef.current;
     if (textarea) {
       textarea.style.height = "auto";
-      textarea.style.height = `${String(Math.min(textarea.scrollHeight, 200))}px`;
+      textarea.style.height = `${String(textarea.scrollHeight)}px`;
     }
   }, [message]);
 
@@ -37,22 +37,20 @@ export function ChatInput({ onSend, onInterrupt, isProcessing, isConnected }: Ch
   return (
     <div className="border-t border-border bg-bg-surface p-4">
       <div className="flex items-end gap-3">
-        <div className="flex-1 relative">
-          <textarea
-            ref={textareaRef}
-            value={message}
-            onChange={(e) => {
-              setMessage(e.target.value);
-            }}
-            onKeyDown={handleKeyDown}
-            placeholder={
-              isConnected ? "Type a message... (Shift+Enter for new line)" : "Connecting..."
-            }
-            disabled={!isConnected || isProcessing}
-            rows={1}
-            className="w-full resize-none rounded-lg bg-bg-dark border border-border px-4 py-3 text-text-primary placeholder:text-text-muted focus:outline-none focus:border-neon-cyan focus:ring-1 focus:ring-neon-cyan/50 disabled:opacity-50 disabled:cursor-not-allowed"
-          />
-        </div>
+        <textarea
+          ref={textareaRef}
+          value={message}
+          onChange={(e) => {
+            setMessage(e.target.value);
+          }}
+          onKeyDown={handleKeyDown}
+          placeholder={
+            isConnected ? "Type a message... (Shift+Enter for new line)" : "Connecting..."
+          }
+          disabled={!isConnected || isProcessing}
+          rows={1}
+          className="flex-1 resize-none overflow-hidden rounded-lg bg-bg-dark border border-border px-4 py-2 text-sm leading-5 text-text-primary placeholder:text-text-muted focus:outline-none focus:border-neon-cyan focus:ring-1 focus:ring-neon-cyan/50 disabled:opacity-50 disabled:cursor-not-allowed"
+        />
         {isProcessing ? (
           <Button variant="danger" onClick={onInterrupt}>
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -129,9 +129,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
       url,
       onMessage: handleMessage,
       onStatusChange: setStatus,
-      onError: () => {
-        callbacksRef.current.onError?.("WebSocket connection error");
-      },
+      // Connection errors are shown via status indicator, not as chat messages
+      // The onError callback in useChat is for server-side errors during message processing
     });
 
     clientRef.current.connect();

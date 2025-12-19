@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef } from "react";
 import { useWebSocket } from "./use-websocket";
 import type {
+  ChatItem,
   ChatMessage,
   ToolExecution,
   AssistantMessage,
@@ -16,7 +17,7 @@ export interface UseChatOptions {
 }
 
 export interface UseChatResult {
-  messages: ChatMessage[];
+  items: ChatItem[];
   isConnected: boolean;
   isProcessing: boolean;
   connectionStatus: string;
@@ -30,7 +31,7 @@ export interface UseChatResult {
 export function useChat(options: UseChatOptions): UseChatResult {
   const { droneId, onStatusChange } = options;
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [items, setItems] = useState<ChatItem[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentStatus, setCurrentStatus] = useState<DroneStatus>("idle");
   const [lastUsage, setLastUsage] = useState<{ inputTokens: number; outputTokens: number } | null>(
@@ -39,51 +40,58 @@ export function useChat(options: UseChatOptions): UseChatResult {
 
   // Track current streaming message
   const streamingMessageRef = useRef<string>("");
-  const currentToolsRef = useRef<ToolExecution[]>([]);
+
+  // Helper to find streaming message in items
+  const findStreamingMessage = (chatItems: ChatItem[]): ChatMessage | undefined => {
+    for (let i = chatItems.length - 1; i >= 0; i--) {
+      const item = chatItems[i];
+      if (item?.kind === "message" && item.data.isStreaming) {
+        return item.data;
+      }
+    }
+    return undefined;
+  };
 
   const handlePartial = useCallback((chunk: string) => {
     streamingMessageRef.current += chunk;
 
-    setMessages((prev) => {
-      const lastMessage = prev[prev.length - 1];
-      if (lastMessage?.isStreaming) {
-        return [...prev.slice(0, -1), { ...lastMessage, content: streamingMessageRef.current }];
+    setItems((prev) => {
+      const streamingMsg = findStreamingMessage(prev);
+      if (streamingMsg) {
+        // Update existing streaming message
+        return prev.map((item) =>
+          item.kind === "message" && item.data.id === streamingMsg.id
+            ? { kind: "message", data: { ...item.data, content: streamingMessageRef.current } }
+            : item
+        );
       }
       // Start new streaming message
-      return [
-        ...prev,
-        {
-          id: `stream-${String(Date.now())}`,
-          type: "assistant",
-          content: streamingMessageRef.current,
-          timestamp: new Date(),
-          isStreaming: true,
-          tools: currentToolsRef.current,
-        },
-      ];
+      const newMessage: ChatMessage = {
+        id: `stream-${String(Date.now())}`,
+        type: "assistant",
+        content: streamingMessageRef.current,
+        timestamp: new Date(),
+        isStreaming: true,
+      };
+      return [...prev, { kind: "message", data: newMessage }];
     });
   }, []);
 
   const handleMessage = useCallback((message: AssistantMessage) => {
     streamingMessageRef.current = "";
 
-    setMessages((prev) => {
+    setItems((prev) => {
       // Replace streaming message with final message
-      const filtered = prev.filter((m) => !m.isStreaming);
-      return [
-        ...filtered,
-        {
-          id: message.id,
-          type: "assistant",
-          content: message.content,
-          timestamp: new Date(message.timestamp),
-          isStreaming: false,
-          tools: [...currentToolsRef.current],
-        },
-      ];
+      const filtered = prev.filter((item) => !(item.kind === "message" && item.data.isStreaming));
+      const finalMessage: ChatMessage = {
+        id: message.id,
+        type: "assistant",
+        content: message.content,
+        timestamp: new Date(message.timestamp),
+        isStreaming: false,
+      };
+      return [...filtered, { kind: "message", data: finalMessage }];
     });
-
-    currentToolsRef.current = [];
   }, []);
 
   const handleToolStart = useCallback((event: ToolStartEvent) => {
@@ -92,38 +100,30 @@ export function useChat(options: UseChatOptions): UseChatResult {
       tool: event.tool,
       input: event.input,
       status: "running",
+      timestamp: new Date(event.timestamp),
     };
 
-    currentToolsRef.current = [...currentToolsRef.current, newTool];
-
-    setMessages((prev) => {
-      const lastMessage = prev[prev.length - 1];
-      if (lastMessage?.isStreaming) {
-        return [...prev.slice(0, -1), { ...lastMessage, tools: currentToolsRef.current }];
-      }
-      return prev;
-    });
+    // Add tool as a separate item in the stream
+    setItems((prev) => [...prev, { kind: "tool", data: newTool }]);
   }, []);
 
   const handleToolEnd = useCallback((event: ToolEndEvent) => {
-    currentToolsRef.current = currentToolsRef.current.map((t) =>
-      t.id === event.id
-        ? {
-            ...t,
-            status: event.isError ? "error" : "success",
-            result: event.result,
-            durationMs: event.durationMs,
-          }
-        : t
+    // Update the existing tool item
+    setItems((prev) =>
+      prev.map((item) =>
+        item.kind === "tool" && item.data.id === event.id
+          ? {
+              kind: "tool",
+              data: {
+                ...item.data,
+                status: event.isError ? "error" : "success",
+                result: event.result,
+                durationMs: event.durationMs,
+              },
+            }
+          : item
+      )
     );
-
-    setMessages((prev) => {
-      const lastMessage = prev[prev.length - 1];
-      if (lastMessage?.isStreaming) {
-        return [...prev.slice(0, -1), { ...lastMessage, tools: currentToolsRef.current }];
-      }
-      return prev;
-    });
   }, []);
 
   const handleComplete = useCallback((event: CompleteEvent) => {
@@ -133,15 +133,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
 
   const handleError = useCallback((error: string) => {
     setIsProcessing(false);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `error-${String(Date.now())}`,
-        type: "system",
-        content: `Error: ${error}`,
-        timestamp: new Date(),
-      },
-    ]);
+    const errorMessage: ChatMessage = {
+      id: `error-${String(Date.now())}`,
+      type: "system",
+      content: `Error: ${error}`,
+      timestamp: new Date(),
+    };
+    setItems((prev) => [...prev, { kind: "message", data: errorMessage }]);
   }, []);
 
   const handleStatusChange = useCallback(
@@ -156,15 +154,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
     setIsProcessing(false);
     streamingMessageRef.current = "";
 
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `interrupted-${String(Date.now())}`,
-        type: "system",
-        content: "Operation interrupted",
-        timestamp: new Date(),
-      },
-    ]);
+    const interruptedMessage: ChatMessage = {
+      id: `interrupted-${String(Date.now())}`,
+      type: "system",
+      content: "Operation interrupted",
+      timestamp: new Date(),
+    };
+    setItems((prev) => [...prev, { kind: "message", data: interruptedMessage }]);
   }, []);
 
   const { isConnected, status, buzz, interrupt } = useWebSocket({
@@ -184,15 +180,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
       if (!content.trim() || !isConnected) return;
 
       // Add user message
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `user-${String(Date.now())}`,
-          type: "user",
-          content,
-          timestamp: new Date(),
-        },
-      ]);
+      const userMessage: ChatMessage = {
+        id: `user-${String(Date.now())}`,
+        type: "user",
+        content,
+        timestamp: new Date(),
+      };
+      setItems((prev) => [...prev, { kind: "message", data: userMessage }]);
 
       setIsProcessing(true);
       buzz(content);
@@ -201,13 +195,12 @@ export function useChat(options: UseChatOptions): UseChatResult {
   );
 
   const clearMessages = useCallback(() => {
-    setMessages([]);
-    currentToolsRef.current = [];
+    setItems([]);
     streamingMessageRef.current = "";
   }, []);
 
   return {
-    messages,
+    items,
     isConnected,
     isProcessing,
     connectionStatus: status,

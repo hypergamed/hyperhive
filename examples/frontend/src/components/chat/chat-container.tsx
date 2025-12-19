@@ -15,7 +15,7 @@ export function ChatContainer({ droneId }: ChatContainerProps) {
   const { updateDroneStatus } = useDroneContext();
 
   const {
-    messages,
+    items,
     isConnected,
     isProcessing,
     connectionStatus,
@@ -68,7 +68,7 @@ export function ChatContainer({ droneId }: ChatContainerProps) {
       </div>
 
       {/* Messages */}
-      <MessageList messages={messages} />
+      <MessageList items={items} />
 
       {/* Input */}
       <ChatInput

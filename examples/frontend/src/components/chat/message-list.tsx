@@ -1,19 +1,20 @@
 import { useEffect, useRef } from "react";
-import type { ChatMessage } from "../../api/types";
+import type { ChatItem } from "../../api/types";
 import { MessageItem } from "./message-item";
+import { InlineToolItem } from "./inline-tool-item";
 
 interface MessageListProps {
-  messages: ChatMessage[];
+  items: ChatItem[];
 }
 
-export function MessageList({ messages }: MessageListProps) {
+export function MessageList({ items }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [items]);
 
-  if (messages.length === 0) {
+  if (items.length === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
         <div className="text-text-muted mb-4">
@@ -36,10 +37,14 @@ export function MessageList({ messages }: MessageListProps) {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 space-y-4">
-      {messages.map((message) => (
-        <MessageItem key={message.id} message={message} />
-      ))}
+    <div className="flex-1 overflow-y-auto p-4 space-y-2">
+      {items.map((item) =>
+        item.kind === "message" ? (
+          <MessageItem key={item.data.id} message={item.data} />
+        ) : (
+          <InlineToolItem key={item.data.id} tool={item.data} />
+        )
+      )}
       <div ref={bottomRef} />
     </div>
   );

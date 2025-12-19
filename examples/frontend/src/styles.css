@@ -308,3 +308,24 @@ body {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--color-border);
 }
+
+/* Inline tool item styles */
+.inline-tool-item {
+  max-width: 400px;
+  font-size: 0.875rem;
+}
+
+.inline-tool-spinner {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-neon-cyan);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

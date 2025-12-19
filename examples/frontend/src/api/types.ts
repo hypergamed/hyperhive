@@ -125,7 +125,6 @@ export interface ChatMessage {
   content: string;
   timestamp: Date;
   isStreaming?: boolean;
-  tools?: ToolExecution[];
 }
 
 export interface ToolExecution {
@@ -135,7 +134,13 @@ export interface ToolExecution {
   status: "running" | "success" | "error";
   result?: unknown;
   durationMs?: number;
+  timestamp: Date;
 }
+
+/** A chat item is either a message or a tool execution */
+export type ChatItem =
+  | { kind: "message"; data: ChatMessage }
+  | { kind: "tool"; data: ToolExecution };
 
 export interface ConnectionState {
   status: "disconnected" | "connecting" | "connected" | "error";
