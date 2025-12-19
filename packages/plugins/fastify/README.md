@@ -53,8 +53,9 @@ await app.listen({ port: 3000 });
 | ------ | ------------------------ | -------------------------------------- |
 | POST   | `{prefix}`               | Create a new drone                     |
 | GET    | `{prefix}`               | List all drones                        |
+| GET    | `{prefix}/history`       | Get colony-wide history (all drones)   |
 | GET    | `{prefix}/:id`           | Get drone info                         |
-| GET    | `{prefix}/:id/history`   | Get conversation history (paginated)   |
+| GET    | `{prefix}/:id/history`   | Get conversation history for one drone |
 | DELETE | `{prefix}/:id`           | Retire a drone                         |
 | POST   | `{prefix}/:id/buzz`      | Send prompt (waits for completion)     |
 | POST   | `{prefix}/:id/interrupt` | Interrupt current operation            |
@@ -138,6 +139,36 @@ interface ToolExecutionItem {
   timestamp: string;
 }
 ```
+
+### Get Colony-Wide History
+
+Retrieve conversation history across all drones in the colony.
+
+```bash
+# Get all history (newest first)
+curl http://localhost:3000/api/drones/history
+
+# Filter by type
+curl "http://localhost:3000/api/drones/history?types=assistant,tool"
+
+# Filter by specific drones
+curl "http://localhost:3000/api/drones/history?droneIds=drone_1,drone_2"
+
+# With pagination and sort order
+curl "http://localhost:3000/api/drones/history?limit=50&offset=0&sortOrder=desc"
+```
+
+**Query Parameters:**
+
+| Parameter   | Type   | Description                                       |
+| ----------- | ------ | ------------------------------------------------- |
+| `types`     | string | Comma-separated list: `user`, `assistant`, `tool` |
+| `droneIds`  | string | Comma-separated list of drone IDs to filter       |
+| `limit`     | number | Maximum number of items to return                 |
+| `offset`    | number | Number of items to skip                           |
+| `sortOrder` | string | Sort by timestamp: `asc` or `desc` (default)      |
+
+**Response:** Same format as single-drone history endpoint.
 
 ## WebSocket Protocol
 

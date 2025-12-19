@@ -166,7 +166,7 @@ const colony = new AIColony({
   }),
 });
 
-// Access history for a drone
+// Access history for a specific drone
 const result = await colony.historyStore.getHistory(droneId, {
   types: ["user", "assistant"], // Filter by type (optional)
   limit: 50, // Pagination (optional)
@@ -175,6 +175,18 @@ const result = await colony.historyStore.getHistory(droneId, {
 
 console.log(result.items); // Array of history items
 console.log(result.total); // Total count (before pagination)
+
+// Access history across ALL drones (colony-wide)
+const allHistory = await colony.historyStore.getAllHistory({
+  types: ["assistant", "tool"], // Filter by type (optional)
+  droneIds: ["drone_1", "drone_2"], // Filter by specific drones (optional)
+  limit: 100, // Pagination (optional)
+  offset: 0, // Pagination (optional)
+  sortOrder: "desc", // Sort by timestamp: "asc" or "desc" (default: "desc")
+});
+
+console.log(allHistory.items); // Array of history items from all drones
+console.log(allHistory.total); // Total count across all drones
 ```
 
 #### Custom History Store
@@ -197,6 +209,9 @@ class RedisHistoryStore implements HistoryStore {
     /* ... */
   }
   getHistory(droneId: string, options?: GetHistoryOptions): Promise<GetHistoryResult> {
+    /* ... */
+  }
+  getAllHistory(options?: GetAllHistoryOptions): Promise<GetAllHistoryResult> {
     /* ... */
   }
   clear(droneId: string): Promise<void> {
@@ -373,10 +388,24 @@ interface GetHistoryResult {
   total: number;
 }
 
+interface GetAllHistoryOptions {
+  types?: HistoryItemType[];
+  droneIds?: string[];
+  limit?: number;
+  offset?: number;
+  sortOrder?: "asc" | "desc"; // Default: "desc"
+}
+
+interface GetAllHistoryResult {
+  items: HistoryItem[];
+  total: number;
+}
+
 interface HistoryStore {
   append(item: HistoryItem): Promise<void>;
   update(droneId: string, itemId: string, updates: HistoryItemUpdate): Promise<void>;
   getHistory(droneId: string, options?: GetHistoryOptions): Promise<GetHistoryResult>;
+  getAllHistory(options?: GetAllHistoryOptions): Promise<GetAllHistoryResult>;
   clear(droneId: string): Promise<void>;
   delete(droneId: string): Promise<void>;
 }
