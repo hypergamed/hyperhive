@@ -29,8 +29,7 @@ import { AIColony } from "@hyperhive/colony";
 const colony = new AIColony({
   defaults: {
     model: "sonnet",
-    tools: ["Read", "Edit", "Bash", "Glob", "Grep"],
-    permissionMode: "acceptEdits",
+    permissionMode: "bypassPermissions",
   },
 });
 
@@ -57,8 +56,8 @@ drone.on("tool:end", ({ tool, durationMs }) => {
   console.log(`${tool} completed in ${durationMs}ms`);
 });
 
-drone.on("complete", ({ usage }) => {
-  console.log(`Cost: $${usage.costUsd.toFixed(4)}`);
+drone.on("complete", ({ usage, durationMs }) => {
+  console.log(`Tokens: ${usage.inputTokens}/${usage.outputTokens} in ${durationMs}ms`);
 });
 
 drone.on("error", (err) => {
@@ -91,6 +90,8 @@ interface ColonyConfig {
     tools?: string[];
     permissionMode?: "default" | "acceptEdits" | "bypassPermissions" | "plan";
     maxThinkingTokens?: number;
+    shell?: string;
+    env?: Record<string, string>;
   };
   agents?: Record<string, AgentDefinition>;
   hooks?: {
@@ -104,17 +105,19 @@ interface ColonyConfig {
 
 ### Drone Options
 
-| Option              | Type                                                          | Default     | Description                      |
-| ------------------- | ------------------------------------------------------------- | ----------- | -------------------------------- |
-| `cwd`               | `string`                                                      | (required)  | Working directory                |
-| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`  | Model tier                       |
-| `tools`             | `string[]`                                                    | `[]`        | Available tools                  |
-| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"` | Permission mode                  |
-| `maxThinkingTokens` | `number`                                                      | `undefined` | Max tokens for extended thinking |
-| `systemPrompt`      | `string`                                                      | `undefined` | Custom system prompt             |
-| `agents`            | `Record<string, AgentDefinition>`                             | `undefined` | Custom agent definitions         |
-| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined` | MCP server configurations        |
-| `metadata`          | `Record<string, unknown>`                                     | `{}`        | Custom metadata                  |
+| Option              | Type                                                          | Default       | Description                         |
+| ------------------- | ------------------------------------------------------------- | ------------- | ----------------------------------- |
+| `cwd`               | `string`                                                      | (required)    | Working directory                   |
+| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`    | Model tier                          |
+| `tools`             | `string[]`                                                    | `[]`          | Available tools (empty = all tools) |
+| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"`   | Permission mode                     |
+| `maxThinkingTokens` | `number`                                                      | `undefined`   | Max tokens for extended thinking    |
+| `systemPrompt`      | `string`                                                      | `undefined`   | Custom system prompt                |
+| `agents`            | `Record<string, AgentDefinition>`                             | `undefined`   | Custom agent definitions            |
+| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined`   | MCP server configurations           |
+| `shell`             | `string`                                                      | `"/bin/bash"` | Shell for Bash commands             |
+| `env`               | `Record<string, string>`                                      | `{}`          | Additional environment variables    |
+| `metadata`          | `Record<string, unknown>`                                     | `{}`          | Custom metadata                     |
 
 ### Permission Modes
 
@@ -124,6 +127,26 @@ interface ColonyConfig {
 | `"acceptEdits"`       | Auto-approve file edits without prompting     |
 | `"bypassPermissions"` | Skip all permission checks (use with caution) |
 | `"plan"`              | Planning mode - analysis only, no execution   |
+
+### Shell and Environment
+
+The `shell` option defaults to `/bin/bash` to avoid issues with shell aliases that may not work in non-TTY mode (e.g., `ls` aliased to `eza`).
+
+Environment variables are merged in order: `process.env` < `colony.defaults.env` < `drone.env`, with the shell always set from the `shell` option.
+
+```typescript
+const colony = new AIColony({
+  defaults: {
+    shell: "/bin/zsh", // Use zsh instead of bash
+    env: { MY_API_KEY: "xxx" },
+  },
+});
+
+const drone = await colony.hatch({
+  cwd: "/project",
+  env: { CUSTOM_VAR: "value" }, // Merged with defaults
+});
+```
 
 ## Events
 
@@ -230,7 +253,6 @@ interface CompleteEvent {
   usage: {
     inputTokens: number;
     outputTokens: number;
-    costUsd: number;
   };
   durationMs: number;
   timestamp: Date;

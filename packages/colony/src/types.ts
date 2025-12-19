@@ -112,6 +112,18 @@ export interface ColonyDefaults {
    * Maximum thinking tokens for extended thinking.
    */
   maxThinkingTokens?: number;
+
+  /**
+   * Shell to use for Bash commands.
+   * @default "/bin/bash"
+   */
+  shell?: string;
+
+  /**
+   * Environment variables to pass to the SDK.
+   * Merged with process.env (these values take precedence).
+   */
+  env?: Record<string, string>;
 }
 
 /**
@@ -179,6 +191,18 @@ export interface DroneConfig {
   mcpServers?: Record<string, McpServerConfig> | undefined;
 
   /**
+   * Shell to use for Bash commands.
+   * Overrides colony default.
+   */
+  shell?: string | undefined;
+
+  /**
+   * Environment variables to pass to the SDK.
+   * Merged with process.env and colony defaults (drone values take precedence).
+   */
+  env?: Record<string, string> | undefined;
+
+  /**
    * Custom metadata passed through.
    */
   metadata?: Record<string, unknown> | undefined;
@@ -196,6 +220,8 @@ export interface ResolvedDroneConfig {
   systemPrompt: string | undefined;
   agents: Record<string, AgentDefinition> | undefined;
   mcpServers: Record<string, McpServerConfig> | undefined;
+  shell: string;
+  env: Record<string, string>;
   metadata: Record<string, unknown>;
 }
 
@@ -299,7 +325,7 @@ export interface CompleteEvent {
   success: boolean;
 
   /**
-   * Token usage and cost information.
+   * Token usage information.
    */
   usage: {
     /**
@@ -311,11 +337,6 @@ export interface CompleteEvent {
      * Number of output tokens generated.
      */
     outputTokens: number;
-
-    /**
-     * Estimated cost in USD.
-     */
-    costUsd: number;
   };
 
   /**

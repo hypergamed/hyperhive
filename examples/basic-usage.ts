@@ -2,40 +2,63 @@
  * Basic usage example for @hyperhive/colony.
  *
  * Run: pnpm playground examples/basic-usage.ts
- * Or:  pnpm tsx examples/basic-usage.ts
- *
- * Set VERBOSE=1 for structured logging output.
  */
 
 import { AIColony } from "@hyperhive/colony";
-import { attachOutputListeners } from "./helpers/output.js";
+import type { ToolStartEvent, ToolEndEvent, CompleteEvent } from "@hyperhive/colony";
 
 async function main(): Promise<void> {
-  // Create a colony with default configuration
   const colony = new AIColony({
     defaults: {
       model: "sonnet",
-      permissionMode: "acceptEdits",
+      permissionMode: "bypassPermissions",
     },
   });
 
-  console.log("Hatching drone...\n");
-
-  // Hatch a new drone (LLM session)
   const drone = await colony.hatch({
     cwd: process.cwd(),
   });
 
-  console.log(`Drone ${drone.id} hatched\n`);
+  // Stream partial messages to stdout
+  drone.on("message:partial", (chunk: string) => {
+    process.stdout.write(chunk);
+  });
 
-  // Attach output listeners based on VERBOSE env var
-  const cleanup = attachOutputListeners(drone);
+  // Newline after message completes
+  drone.on("message", () => {
+    console.log();
+  });
+
+  // Log tool execution
+  drone.on("tool:start", (data: ToolStartEvent) => {
+    const inputStr = JSON.stringify(data.input);
+    const inputPreview = inputStr.length > 200 ? inputStr.slice(0, 200) + "..." : inputStr;
+    console.log(`\n> Running tool: ${data.tool}`);
+    console.log(`> Input: ${inputPreview}`);
+  });
+
+  drone.on("tool:end", (data: ToolEndEvent) => {
+    const status = data.isError ? "failed" : "done";
+    console.log(`> Tool ${data.tool} ${status} (${data.durationMs.toString()}ms)\n`);
+  });
+
+  // Log completion stats
+  drone.on("complete", (data: CompleteEvent) => {
+    console.log("\n---");
+    console.log(
+      `Completed: ${data.success ? "success" : "failed"} | ` +
+        `Tokens: ${data.usage.inputTokens.toString()}/${data.usage.outputTokens.toString()} | ` +
+        `Duration: ${data.durationMs.toString()}ms`
+    );
+  });
+
+  drone.on("error", (error: Error) => {
+    console.error("\nError:", error.message);
+  });
 
   try {
-    // Send a prompt and wait for completion
-    await drone.buzz("What files are in the current directory? List them briefly.");
+    await drone.buzz("What files are in the current directory?");
   } finally {
-    cleanup();
     colony.retire(drone.id);
   }
 }

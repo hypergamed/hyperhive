@@ -18,6 +18,8 @@ export interface SdkQueryOptions {
   allowedTools?: string[] | undefined;
   mcpServers?: Record<string, McpServerConfig> | undefined;
   resume?: string | undefined;
+  shell: string;
+  env: Record<string, string>;
 }
 
 /**
@@ -32,10 +34,15 @@ export interface SdkMessage {
   message?: {
     content: {
       type: string;
+      // For text blocks
       text?: string;
+      // For tool_use blocks (assistant messages)
       id?: string;
       name?: string;
       input?: Record<string, unknown>;
+      // For tool_result blocks (user messages)
+      tool_use_id?: string;
+      content?: string | unknown[];
     }[];
   };
   event?: {

@@ -12,7 +12,11 @@ describe("AIColony", () => {
     setGlobalSdkQuery(
       createMockSdkQuery([
         { type: "system", subtype: "init", session_id: "test-session-123" },
-        { type: "assistant", content: "Hello from Claude" },
+        {
+          type: "assistant",
+          uuid: "msg-1",
+          message: { content: [{ type: "text", text: "Hello from Claude" }] },
+        },
       ])
     );
   });

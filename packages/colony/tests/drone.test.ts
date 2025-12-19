@@ -134,7 +134,7 @@ describe("Drone", () => {
         {
           type: "user",
           message: {
-            content: [{ type: "tool_result", id: "tool-1", text: "file contents" }],
+            content: [{ type: "tool_result", tool_use_id: "tool-1", content: "file contents" }],
           },
         },
         {
@@ -325,14 +325,13 @@ describe("Drone", () => {
     expect(completeHandler).toHaveBeenCalledOnce();
     const completeEvent = completeHandler.mock.calls[0]?.[0] as {
       success: boolean;
-      usage: { inputTokens: number; outputTokens: number; costUsd: number };
+      usage: { inputTokens: number; outputTokens: number };
       durationMs: number;
       timestamp: Date;
     };
     expect(completeEvent.success).toBe(true);
     expect(typeof completeEvent.usage.inputTokens).toBe("number");
     expect(typeof completeEvent.usage.outputTokens).toBe("number");
-    expect(typeof completeEvent.usage.costUsd).toBe("number");
     expect(typeof completeEvent.durationMs).toBe("number");
     expect(completeEvent.timestamp).toBeInstanceOf(Date);
   });

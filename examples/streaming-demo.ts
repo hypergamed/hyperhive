@@ -88,7 +88,6 @@ async function main(): Promise<void> {
     log("COMPLETE", data.success ? colors.green : colors.red, data.success ? "Success" : "Failed");
     console.log(`${colors.dim}  Input tokens:  ${data.usage.inputTokens.toString()}`);
     console.log(`  Output tokens: ${data.usage.outputTokens.toString()}`);
-    console.log(`  Cost:          $${data.usage.costUsd.toFixed(4)}`);
     console.log(`  Duration:      ${data.durationMs.toString()}ms${colors.reset}`);
   });
 

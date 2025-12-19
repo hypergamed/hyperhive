@@ -30,17 +30,36 @@ export async function createDefaultSdkQuery(): Promise<SdkQueryFunction> {
     if (typeof sdk.query === "function") {
       const queryFn = sdk.query;
       return async function* (prompt: string, options: SdkQueryOptions) {
+        // Build options object for SDK
+        const sdkOptions: Record<string, unknown> = {
+          cwd: options.cwd,
+          model: options.model,
+          permissionMode: options.permissionMode,
+          // Merge environment: process.env < user-provided env < shell override
+          env: {
+            ...process.env,
+            ...options.env,
+            SHELL: options.shell,
+          },
+        };
+
+        // Add optional fields
+        if (options.systemPrompt) sdkOptions["systemPrompt"] = options.systemPrompt;
+
+        // bypassPermissions requires this flag to be set
+        if (options.permissionMode === "bypassPermissions") {
+          sdkOptions["allowDangerouslySkipPermissions"] = true;
+        }
+
+        if (options.allowedTools?.length) sdkOptions["allowedTools"] = options.allowedTools;
+        if (options.mcpServers && Object.keys(options.mcpServers).length > 0) {
+          sdkOptions["mcpServers"] = options.mcpServers;
+        }
+        if (options.resume) sdkOptions["resume"] = options.resume;
+
         const response = queryFn({
           prompt,
-          options: {
-            model: options.model,
-            cwd: options.cwd,
-            systemPrompt: options.systemPrompt,
-            permissionMode: options.permissionMode,
-            allowedTools: options.allowedTools,
-            mcpServers: options.mcpServers,
-            resume: options.resume,
-          },
+          options: sdkOptions,
         });
 
         for await (const message of response) {

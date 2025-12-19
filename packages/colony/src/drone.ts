@@ -17,16 +17,8 @@ import { getSdkQuery } from "./sdk-adapters/claude-agent-sdk-adapter";
  * Maps Hyperhive model tier to Claude model identifier.
  */
 function mapModelToSdk(model: Model): string {
-  switch (model) {
-    case "sonnet":
-      return "claude-sonnet-4-5";
-    case "opus":
-      return "claude-opus-4";
-    case "haiku":
-      return "claude-haiku-3-5";
-    default:
-      return "claude-sonnet-4-5";
-  }
+  // SDK expects short model names: 'sonnet', 'opus', 'haiku'
+  return model;
 }
 
 /**
@@ -88,6 +80,13 @@ export class Drone extends EventEmitter {
       systemPrompt: config.systemPrompt,
       agents: config.agents,
       mcpServers: config.mcpServers,
+      // Shell defaults to /bin/bash to avoid issues with shell aliases (e.g., ls -> eza)
+      shell: config.shell ?? defaults?.shell ?? "/bin/bash",
+      // Merge env: process.env < colony defaults < drone config
+      env: {
+        ...defaults?.env,
+        ...config.env,
+      },
       metadata: config.metadata ?? {},
     };
   }
@@ -164,6 +163,8 @@ export class Drone extends EventEmitter {
         allowedTools: this._config.tools.length > 0 ? this._config.tools : undefined,
         mcpServers: this._config.mcpServers,
         resume: this._sessionId,
+        shell: this._config.shell,
+        env: this._config.env,
       });
 
       for await (const message of response) {
@@ -219,7 +220,6 @@ export class Drone extends EventEmitter {
         usage: {
           inputTokens: this._totalInputTokens,
           outputTokens: this._totalOutputTokens,
-          costUsd: this.calculateCost(this._totalInputTokens, this._totalOutputTokens),
         },
         durationMs: Date.now() - this._buzzStartTime,
         timestamp: new Date(),
@@ -420,9 +420,11 @@ export class Drone extends EventEmitter {
     if (!contentBlocks) return;
 
     for (const block of contentBlocks) {
-      if (block.type === "tool_result" && block.id) {
-        // Tool completed - emit tool:end event
-        this.emitToolEnd(block.id, block.text, false);
+      if (block.type === "tool_result" && block.tool_use_id) {
+        // Tool completed - extract result content
+        const result =
+          typeof block.content === "string" ? block.content : JSON.stringify(block.content);
+        this.emitToolEnd(block.tool_use_id, result, false);
       }
     }
   }
@@ -456,24 +458,6 @@ export class Drone extends EventEmitter {
     };
 
     this.emit("tool:end", event);
-  }
-
-  /**
-   * Calculates estimated cost based on token usage.
-   */
-  private calculateCost(inputTokens: number, outputTokens: number): number {
-    // Pricing per million tokens (approximate, as of 2025)
-    const pricing: Record<Model, { input: number; output: number }> = {
-      sonnet: { input: 3, output: 15 },
-      opus: { input: 15, output: 75 },
-      haiku: { input: 0.25, output: 1.25 },
-    };
-
-    const modelPricing = pricing[this._config.model];
-    const inputCost = (inputTokens / 1_000_000) * modelPricing.input;
-    const outputCost = (outputTokens / 1_000_000) * modelPricing.output;
-
-    return inputCost + outputCost;
   }
 
   /**
