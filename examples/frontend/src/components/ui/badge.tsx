@@ -1,6 +1,14 @@
 import type { ReactNode } from "react";
 
-type BadgeVariant = "default" | "success" | "warning" | "error" | "info" | "cyan" | "magenta";
+type BadgeVariant =
+  | "default"
+  | "success"
+  | "warning"
+  | "error"
+  | "info"
+  | "cyan"
+  | "magenta"
+  | "awaiting";
 type BadgeSize = "sm" | "md";
 
 interface BadgeProps {
@@ -8,6 +16,7 @@ interface BadgeProps {
   size?: BadgeSize;
   children: ReactNode;
   dot?: boolean;
+  pulse?: boolean;
   className?: string;
 }
 
@@ -19,6 +28,7 @@ const variantClasses: Record<BadgeVariant, string> = {
   info: "bg-info/10 text-info border-info/30",
   cyan: "bg-neon-cyan/10 text-neon-cyan border-neon-cyan/30",
   magenta: "bg-neon-magenta/10 text-neon-magenta border-neon-magenta/30",
+  awaiting: "bg-awaiting/10 text-awaiting border-awaiting/30",
 };
 
 const dotVariantClasses: Record<BadgeVariant, string> = {
@@ -29,6 +39,7 @@ const dotVariantClasses: Record<BadgeVariant, string> = {
   info: "bg-info",
   cyan: "bg-neon-cyan",
   magenta: "bg-neon-magenta",
+  awaiting: "bg-awaiting",
 };
 
 const sizeClasses: Record<BadgeSize, string> = {
@@ -41,8 +52,12 @@ export function Badge({
   size = "sm",
   children,
   dot = false,
+  pulse = false,
   className = "",
 }: BadgeProps) {
+  // Auto-pulse for awaiting variant
+  const shouldPulse = pulse || variant === "awaiting";
+
   return (
     <span
       className={`
@@ -50,10 +65,19 @@ export function Badge({
         rounded-full border font-medium
         ${variantClasses[variant]}
         ${sizeClasses[size]}
+        ${shouldPulse ? "animate-attention-pulse" : ""}
         ${className}
       `}
     >
-      {dot && <span className={`w-1.5 h-1.5 rounded-full ${dotVariantClasses[variant]}`} />}
+      {dot && (
+        <span
+          className={`
+            w-1.5 h-1.5 rounded-full
+            ${dotVariantClasses[variant]}
+            ${shouldPulse ? "animate-status-pulse" : ""}
+          `}
+        />
+      )}
       {children}
     </span>
   );

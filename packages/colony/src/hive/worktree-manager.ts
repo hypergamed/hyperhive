@@ -24,6 +24,59 @@ function generateWorktreeId(): string {
  * Default implementation of WorktreeManager using git CLI.
  */
 export class DefaultWorktreeManager implements WorktreeManager {
+  /**
+   * Validates that a path is a valid git repository.
+   *
+   * @param repositoryPath - Path to check
+   * @returns true if valid git repository
+   */
+  async isGitRepository(repositoryPath: string): Promise<boolean> {
+    try {
+      await execAsync("git rev-parse --git-dir", { cwd: repositoryPath });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Checks if a branch exists in the repository.
+   *
+   * @param repositoryPath - Path to the repository
+   * @param branch - Branch name to check
+   * @returns true if branch exists
+   */
+  async branchExists(repositoryPath: string, branch: string): Promise<boolean> {
+    try {
+      // Check both local and remote branches
+      await execAsync(`git rev-parse --verify "${branch}"`, { cwd: repositoryPath });
+      return true;
+    } catch {
+      // Also check remote branches (e.g., origin/main)
+      try {
+        await execAsync(`git rev-parse --verify "origin/${branch}"`, { cwd: repositoryPath });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Gets the current HEAD reference (branch name or commit).
+   *
+   * @param repositoryPath - Path to the repository
+   * @returns Branch name or "HEAD" if detached
+   */
+  async getCurrentBranch(repositoryPath: string): Promise<string> {
+    try {
+      const { stdout } = await execAsync("git branch --show-current", { cwd: repositoryPath });
+      return stdout.trim() || "HEAD";
+    } catch {
+      return "HEAD";
+    }
+  }
+
   async create(
     hiveId: string,
     repositoryPath: string,
@@ -35,6 +88,32 @@ export class DefaultWorktreeManager implements WorktreeManager {
     const worktreePath = path.join(worktreeBaseDir, `${config.repositoryName}-${suffix}`);
 
     try {
+      // Validate repository path
+      const isValidRepo = await this.isGitRepository(repositoryPath);
+      if (!isValidRepo) {
+        const gitError = new GitWorktreeError(
+          `Invalid git repository: ${repositoryPath}`,
+          hiveId,
+          config.repositoryName,
+          "git rev-parse --git-dir"
+        );
+        return { success: false, error: gitError };
+      }
+
+      // Validate branch exists (if specified and not creating new branch)
+      if (config.branch && !config.newBranch) {
+        const branchValid = await this.branchExists(repositoryPath, config.branch);
+        if (!branchValid) {
+          const gitError = new GitWorktreeError(
+            `Branch "${config.branch}" does not exist in repository`,
+            hiveId,
+            config.repositoryName,
+            `git rev-parse --verify "${config.branch}"`
+          );
+          return { success: false, error: gitError };
+        }
+      }
+
       // Ensure base directory exists
       await fs.mkdir(worktreeBaseDir, { recursive: true });
 

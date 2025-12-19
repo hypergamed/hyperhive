@@ -1,7 +1,14 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
-import { hyperhivePlugin } from "@hyperhive/plugin-fastify";
+import {
+  hyperhiveCorePlugin,
+  droneRoutesPlugin,
+  droneWebSocketPlugin,
+  dronePollingPlugin,
+  hiveRoutesPlugin,
+  queueRoutesPlugin,
+} from "@hyperhive/plugin-fastify";
 import type { AIColony } from "@hyperhive/colony";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -28,39 +35,68 @@ async function main(): Promise<void> {
     allowedHeaders: ["Content-Type", "Authorization"],
   });
 
-  // Register the Hyperhive plugin with all routes
-  await app.register(hyperhivePlugin, {
+  // Register the core plugin (creates AIColony)
+  await app.register(hyperhiveCorePlugin, {
     apiKey: process.env.ANTHROPIC_API_KEY,
-    routePrefix: "/api/drones",
     defaults: {
       model: "sonnet",
       permissionMode: "bypassPermissions",
     },
-    websocket: {
-      enabled: true,
+  });
+
+  // Shared hooks for route plugins
+  const hooks = {
+    onDroneHatched: (drone: { id: string; cwd: string }) => {
+      app.log.info({ droneId: drone.id, cwd: drone.cwd }, "Drone hatched");
     },
-    hooks: {
-      onDroneHatched: (drone) => {
-        app.log.info({ droneId: drone.id, cwd: drone.cwd }, "Drone hatched");
-      },
-      onDroneRetired: (droneId) => {
-        app.log.info({ droneId }, "Drone retired");
-      },
-      onComplete: (drone, result) => {
-        app.log.info(
-          {
-            droneId: drone.id,
-            inputTokens: result.usage.inputTokens,
-            outputTokens: result.usage.outputTokens,
-            durationMs: result.durationMs,
-          },
-          "Buzz completed"
-        );
-      },
-      onError: (drone, error) => {
-        app.log.error({ droneId: drone.id, error: error.message }, "Drone error");
-      },
+    onDroneRetired: (droneId: string) => {
+      app.log.info({ droneId }, "Drone retired");
     },
+    onComplete: (
+      drone: { id: string },
+      result: { usage: { inputTokens: number; outputTokens: number }; durationMs: number }
+    ) => {
+      app.log.info(
+        {
+          droneId: drone.id,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          durationMs: result.durationMs,
+        },
+        "Buzz completed"
+      );
+    },
+    onError: (drone: { id: string }, error: Error) => {
+      app.log.error({ droneId: drone.id, error: error.message }, "Drone error");
+    },
+  };
+
+  // Register drone routes
+  await app.register(droneRoutesPlugin, {
+    prefix: "/api/drones",
+    hooks,
+  });
+
+  // Register polling routes for async operations
+  await app.register(dronePollingPlugin, {
+    prefix: "/api/drones",
+    hooks,
+  });
+
+  // Register WebSocket support
+  await app.register(droneWebSocketPlugin, {
+    prefix: "/api/drones",
+    hooks,
+  });
+
+  // Register hive routes
+  await app.register(hiveRoutesPlugin, {
+    prefix: "/api/hives",
+  });
+
+  // Register queue routes
+  await app.register(queueRoutesPlugin, {
+    prefix: "/api/queue",
   });
 
   // Health check endpoint
@@ -97,9 +133,13 @@ async function main(): Promise<void> {
   ║                                                            ║
   ║   🐝 Hyperhive Fastify Server                              ║
   ║                                                            ║
-  ║   Server:    http://localhost:${String(port)}                        ║
-  ║   API:       http://localhost:${String(port)}/api/drones              ║
-  ║   Health:    http://localhost:${String(port)}/api/health              ║
+  ║   Server:    http://localhost:${String(port).padEnd(4)}                       ║
+  ║                                                            ║
+  ║   API Endpoints:                                           ║
+  ║   - Drones:  /api/drones                                   ║
+  ║   - Hives:   /api/hives                                    ║
+  ║   - Queue:   /api/queue                                    ║
+  ║   - Health:  /api/health                                   ║
   ║                                                            ║
   ${
     process.env.NODE_ENV !== "production"

@@ -277,6 +277,16 @@ export interface CreateDroneBody {
   tools?: string[];
   permissionMode?: PermissionMode;
   metadata?: Record<string, unknown>;
+  /**
+   * Optional hive ID to associate the drone with.
+   * When provided with worktreeId, the drone will be assigned to the worktree.
+   */
+  hiveId?: string;
+  /**
+   * Optional worktree ID to assign the drone to.
+   * Requires hiveId to be set. The cwd should match the worktree path.
+   */
+  worktreeId?: string;
 }
 
 /**
@@ -508,6 +518,23 @@ export interface HatchInHiveBody {
  */
 export interface HiveIdParams {
   hiveId: string;
+}
+
+/**
+ * Route params for worktree ID.
+ */
+export interface WorktreeIdParams extends HiveIdParams {
+  worktreeId: string;
+}
+
+/**
+ * Request body for creating a worktree.
+ */
+export interface CreateWorktreeBody {
+  repositoryName: string;
+  branch?: string;
+  newBranch?: string;
+  suffix?: string;
 }
 
 // ==================== Queue API Types ====================

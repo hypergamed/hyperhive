@@ -28,7 +28,7 @@ The package supports three distinct patterns for client-server communication:
 
 ### Hives and Worktrees
 
-For applications where multiple AI agents need to work on code simultaneously, the **Hive** system provides Git worktree isolation. A hive represents a collection of repositories, and each drone spawned within a hive gets its own worktree—a separate working directory with an independent branch. This prevents agents from interfering with each other's work while allowing them to operate on the same codebase in parallel.
+For applications where multiple AI agents need to work on code simultaneously, the **Hive** system provides Git worktree isolation. A hive represents a collection of repositories, and worktrees can be created within those repositories to provide isolated working directories with independent branches. Drones can then be assigned to worktrees, preventing agents from interfering with each other's work while allowing them to operate on the same codebase in parallel.
 
 ### Task Queue
 
@@ -197,7 +197,13 @@ Interactive tool inputs are also supported through dedicated endpoints where cli
 
 Exposes endpoints for managing hives and their associated worktrees. A hive groups one or more Git repositories and provides isolated worktrees for drones to work in.
 
-When you hatch a drone within a hive, the system automatically creates a new worktree in the specified repository, giving that drone an isolated environment. Multiple drones can work on the same repository simultaneously without interfering with each other's changes.
+The typical workflow for parallel drone development is:
+
+1. Register a hive with repository configurations
+2. Create a worktree in the desired repository via `POST /:hiveId/worktrees`
+3. Create a drone via the drone routes plugin, passing the `hiveId` and `worktreeId`
+
+This separation allows applications to manage worktrees independently from drones, supporting use cases where worktrees may be reused or managed separately. Multiple drones can work on the same repository simultaneously without interfering with each other's changes, as each operates in its own isolated worktree.
 
 This plugin is essential for applications where AI agents perform code modifications, enabling parallel development workflows.
 
@@ -227,7 +233,7 @@ The queue requires a hive to be configured, as tasks are processed within hive w
 
 | Method   | Path                     | Description                                                                                   |
 | -------- | ------------------------ | --------------------------------------------------------------------------------------------- |
-| `POST`   | `{prefix}`               | Create a new drone with specified configuration.                                              |
+| `POST`   | `{prefix}`               | Create a new drone. Accepts optional `hiveId` and `worktreeId` to assign to a worktree.       |
 | `GET`    | `{prefix}`               | List all active drones.                                                                       |
 | `GET`    | `{prefix}/history`       | Retrieve colony-wide conversation history with pagination and filtering.                      |
 | `GET`    | `{prefix}/:id`           | Get detailed information about a specific drone.                                              |
@@ -238,14 +244,16 @@ The queue requires a hive to be configured, as tasks are processed within hive w
 
 ### Hive Endpoints
 
-| Method   | Path                         | Description                                                       |
-| -------- | ---------------------------- | ----------------------------------------------------------------- |
-| `POST`   | `{prefix}`                   | Register a new hive with repository configurations.               |
-| `GET`    | `{prefix}`                   | List all registered hives.                                        |
-| `GET`    | `{prefix}/:hiveId`           | Get detailed information about a hive.                            |
-| `DELETE` | `{prefix}/:hiveId`           | Remove a hive and optionally clean up its worktrees.              |
-| `GET`    | `{prefix}/:hiveId/worktrees` | List all worktrees associated with a hive.                        |
-| `POST`   | `{prefix}/:hiveId/drones`    | Hatch a new drone within the hive, creating an isolated worktree. |
+| Method   | Path                                     | Description                                                     |
+| -------- | ---------------------------------------- | --------------------------------------------------------------- |
+| `POST`   | `{prefix}`                               | Register a new hive with repository configurations.             |
+| `GET`    | `{prefix}`                               | List all registered hives.                                      |
+| `GET`    | `{prefix}/:hiveId`                       | Get detailed information about a hive.                          |
+| `DELETE` | `{prefix}/:hiveId`                       | Remove a hive and optionally clean up its worktrees.            |
+| `GET`    | `{prefix}/:hiveId/worktrees`             | List all worktrees associated with a hive.                      |
+| `POST`   | `{prefix}/:hiveId/worktrees`             | Create a worktree.                                              |
+| `GET`    | `{prefix}/:hiveId/worktrees/:worktreeId` | Get information about a specific worktree.                      |
+| `DELETE` | `{prefix}/:hiveId/worktrees/:worktreeId` | Remove a worktree. Use `?force=true` to force remove if in use. |
 
 ### Queue Endpoints
 

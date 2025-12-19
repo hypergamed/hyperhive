@@ -5,9 +5,9 @@ import type {
   RegisterHiveBody,
   HiveInfoResponse,
   WorktreeInfoResponse,
-  HatchInHiveBody,
   HiveIdParams,
-  DroneInfoResponse,
+  WorktreeIdParams,
+  CreateWorktreeBody,
   ErrorResponse,
 } from "../types.js";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
@@ -18,12 +18,14 @@ import { getColony, createContext, executeHook, normalizePrefix } from "../helpe
  * Provides REST endpoints for hive and worktree management.
  *
  * Routes:
- * - POST /                    - Register a new hive
- * - GET /                     - List all hives
- * - GET /:hiveId              - Get hive info
- * - DELETE /:hiveId           - Remove a hive
- * - GET /:hiveId/worktrees    - List worktrees for a hive
- * - POST /:hiveId/drones      - Hatch drone in hive (creates worktree)
+ * - POST /                              - Register a new hive
+ * - GET /                               - List all hives
+ * - GET /:hiveId                        - Get hive info
+ * - DELETE /:hiveId                     - Remove a hive
+ * - GET /:hiveId/worktrees              - List worktrees for a hive
+ * - POST /:hiveId/worktrees             - Create a worktree
+ * - GET /:hiveId/worktrees/:worktreeId  - Get a specific worktree
+ * - DELETE /:hiveId/worktrees/:worktreeId - Remove a worktree
  */
 function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPluginOptions): void {
   const { prefix, hooks = {}, decoratorName } = options;
@@ -165,42 +167,23 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
     return colony.listWorktrees(request.params.hiveId);
   });
 
-  // POST /:hiveId/drones - Hatch drone in hive
+  // POST /:hiveId/worktrees - Create a worktree (without drone)
   fastify.post<{
     Params: HiveIdParams;
-    Body: HatchInHiveBody;
-    Reply: DroneInfoResponse | ErrorResponse;
+    Body: CreateWorktreeBody;
+    Reply: WorktreeInfoResponse | ErrorResponse;
   }>(
-    `${normalizedPrefix}/:hiveId/drones`,
+    `${normalizedPrefix}/:hiveId/worktrees`,
     {
       schema: {
         body: {
           type: "object",
-          required: ["worktreeConfig"],
+          required: ["repositoryName"],
           properties: {
-            worktreeConfig: {
-              type: "object",
-              required: ["repositoryName"],
-              properties: {
-                repositoryName: { type: "string", minLength: 1 },
-                branch: { type: "string" },
-                newBranch: { type: "string" },
-                suffix: { type: "string" },
-              },
-            },
-            droneConfig: {
-              type: "object",
-              properties: {
-                model: { type: "string", enum: ["sonnet", "opus", "haiku"] },
-                systemPrompt: { type: "string" },
-                tools: { type: "array", items: { type: "string" } },
-                permissionMode: {
-                  type: "string",
-                  enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
-                },
-                metadata: { type: "object", additionalProperties: true },
-              },
-            },
+            repositoryName: { type: "string", minLength: 1 },
+            branch: { type: "string" },
+            newBranch: { type: "string" },
+            suffix: { type: "string" },
           },
         },
       },
@@ -209,7 +192,6 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
       const colony = getColony(fastify, decoratorName);
       const context = createContext(request, reply);
       const { hiveId } = request.params;
-      const { worktreeConfig, droneConfig } = request.body;
 
       const hive = colony.getHive(hiveId);
       if (!hive) {
@@ -217,37 +199,89 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
       }
 
       try {
-        const drone = await colony.hatchInHive(hiveId, worktreeConfig, droneConfig);
+        const worktree = await colony.createWorktree(hiveId, request.body);
 
-        await executeHook(hooks.onDroneHatched, drone, context);
-
-        // Get worktree info for hook
-        const worktree = colony.getWorktreeForDrone(drone.id);
-        if (worktree) {
-          const worktreeInfo = colony.listWorktrees(hiveId).find((w) => w.id === worktree.id);
-          if (worktreeInfo) {
-            await executeHook(hooks.onWorktreeCreated, worktreeInfo, context);
-          }
-        }
-
-        const response: DroneInfoResponse = {
-          id: drone.id,
-          sessionId: drone.sessionId,
-          cwd: drone.cwd,
-          status: drone.status,
-          createdAt: drone.createdAt,
-          metadata: drone.metadata,
-          hiveId: drone.hiveId,
-          worktreeId: drone.worktreeId,
+        const worktreeInfo: WorktreeInfoResponse = {
+          id: worktree.id,
+          hiveId: worktree.hiveId,
+          repositoryName: worktree.repositoryName,
+          path: worktree.path,
+          branch: worktree.branch,
+          status: worktree.status,
+          droneId: worktree.droneId,
+          createdAt: worktree.createdAt,
         };
 
-        return await reply.code(201).send(response);
+        await executeHook(hooks.onWorktreeCreated, worktreeInfo, context);
+
+        return await reply.code(201).send(worktreeInfo);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to hatch drone in hive";
+        const message = error instanceof Error ? error.message : "Failed to create worktree";
         return await reply.code(500).send({ error: message });
       }
     }
   );
+
+  // GET /:hiveId/worktrees/:worktreeId - Get a specific worktree
+  fastify.get<{
+    Params: WorktreeIdParams;
+    Reply: WorktreeInfoResponse | ErrorResponse;
+  }>(`${normalizedPrefix}/:hiveId/worktrees/:worktreeId`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
+    const { hiveId, worktreeId } = request.params;
+
+    const hive = colony.getHive(hiveId);
+    if (!hive) {
+      return reply.code(404).send({ error: "Hive not found" });
+    }
+
+    const worktree = colony.getWorktree(worktreeId);
+    if (worktree?.hiveId !== hiveId) {
+      return reply.code(404).send({ error: "Worktree not found" });
+    }
+
+    return {
+      id: worktree.id,
+      hiveId: worktree.hiveId,
+      repositoryName: worktree.repositoryName,
+      path: worktree.path,
+      branch: worktree.branch,
+      status: worktree.status,
+      droneId: worktree.droneId,
+      createdAt: worktree.createdAt,
+    };
+  });
+
+  // DELETE /:hiveId/worktrees/:worktreeId - Remove a worktree
+  fastify.delete<{
+    Params: WorktreeIdParams;
+    Querystring: { force?: string };
+    Reply: { success: boolean } | ErrorResponse;
+  }>(`${normalizedPrefix}/:hiveId/worktrees/:worktreeId`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
+    const context = createContext(request, reply);
+    const { hiveId, worktreeId } = request.params;
+    const force = request.query.force === "true";
+
+    const hive = colony.getHive(hiveId);
+    if (!hive) {
+      return reply.code(404).send({ error: "Hive not found" });
+    }
+
+    const worktree = colony.getWorktree(worktreeId);
+    if (worktree?.hiveId !== hiveId) {
+      return reply.code(404).send({ error: "Worktree not found" });
+    }
+
+    try {
+      await colony.removeWorktree(worktreeId, { force });
+      await executeHook(hooks.onWorktreeRemoved, worktreeId, hiveId, context);
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to remove worktree";
+      return reply.code(500).send({ error: message });
+    }
+  });
 }
 
 /**

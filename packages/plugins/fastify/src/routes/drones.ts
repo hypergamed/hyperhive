@@ -60,15 +60,32 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
               enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
             },
             metadata: { type: "object", additionalProperties: true },
+            hiveId: { type: "string" },
+            worktreeId: { type: "string" },
           },
         },
       },
     },
     async (request, reply) => {
       const colony = getColony(fastify, decoratorName);
-      const { cwd, model, systemPrompt, tools, permissionMode, metadata } = request.body;
+      const { cwd, model, systemPrompt, tools, permissionMode, metadata, hiveId, worktreeId } =
+        request.body;
 
       try {
+        // Validate worktree exists if provided
+        if (worktreeId) {
+          const worktree = colony.getWorktree(worktreeId);
+          if (!worktree) {
+            return await reply.code(404).send({ error: "Worktree not found" });
+          }
+          if (worktree.droneId) {
+            return await reply.code(409).send({
+              error: "Worktree already has a drone assigned",
+              code: "WORKTREE_IN_USE",
+            });
+          }
+        }
+
         const drone = await colony.hatch({
           cwd,
           model,
@@ -76,7 +93,14 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           tools,
           permissionMode,
           metadata,
+          hiveId,
+          worktreeId,
         });
+
+        // Assign drone to worktree if provided
+        if (worktreeId) {
+          colony.hiveManager.assignDroneToWorktree(drone.id, worktreeId);
+        }
 
         await executeHook(hooks.onDroneHatched, drone, createContext(request, reply));
 

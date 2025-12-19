@@ -417,32 +417,69 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   }
 
   /**
-   * Hatches a new drone in a hive with automatic worktree creation.
+   * Gets a worktree by ID.
    *
-   * If all worktrees are in use and a task queue is configured,
-   * the task will be queued and processed when a worktree becomes available.
+   * @param worktreeId - The worktree ID
+   * @returns The worktree if found, undefined otherwise
+   */
+  getWorktree(worktreeId: string): Worktree | undefined {
+    return this._hiveManager.getWorktree(worktreeId);
+  }
+
+  /**
+   * Creates a worktree in a hive without spawning a drone.
+   *
+   * Use this when you want to create an isolated workspace for manual work,
+   * inspection, or to later assign a drone to it.
    *
    * @param hiveId - The hive ID
-   * @param worktreeConfig - Worktree configuration
-   * @param droneConfig - Optional drone configuration overrides
-   * @returns The hatched drone
+   * @param config - Worktree configuration
+   * @returns The created worktree
+   * @throws {HiveError} If hive not found
+   * @throws {WorktreeError} If repository not found or creation fails
    *
    * @example
    * ```typescript
-   * const drone = await colony.hatchInHive('my-project', {
+   * const worktree = await colony.createWorktree('my-project', {
    *   repositoryName: 'main',
-   *   newBranch: 'feat/auth-fix',
-   * }, {
-   *   model: 'sonnet',
-   *   systemPrompt: 'Fix the authentication bug',
+   *   newBranch: 'feat/experiment',
    * });
    *
-   * // drone.cwd is the worktree path
-   * // drone.hiveId = 'my-project'
-   * // drone.worktreeId = 'wt_xxx'
+   * console.log(worktree.path); // /path/to/.hyperhive-worktrees/main-wt_xxx
    * ```
    */
-  async hatchInHive(
+  async createWorktree(hiveId: string, config: WorktreeConfig): Promise<Worktree> {
+    return this._hiveManager.createWorktree(hiveId, config);
+  }
+
+  /**
+   * Removes a worktree from a hive.
+   *
+   * @param worktreeId - The worktree ID to remove
+   * @param options - Removal options
+   * @param options.force - Force removal even if worktree is in use by a drone
+   * @throws {WorktreeError} If worktree is in use and force is false
+   *
+   * @example
+   * ```typescript
+   * // Remove an unused worktree
+   * await colony.removeWorktree('wt_xxx');
+   *
+   * // Force remove even if a drone is using it
+   * await colony.removeWorktree('wt_xxx', { force: true });
+   * ```
+   */
+  async removeWorktree(worktreeId: string, options?: { force?: boolean }): Promise<void> {
+    return this._hiveManager.removeWorktree(worktreeId, options);
+  }
+
+  /**
+   * Internal: Hatches a new drone in a hive with automatic worktree creation.
+   * Used by the task queue for processing queued tasks.
+   *
+   * @internal
+   */
+  private async _hatchInHive(
     hiveId: string,
     worktreeConfig: WorktreeConfig,
     droneConfig?: Omit<DroneConfig, "cwd" | "hiveId" | "worktreeId">
@@ -556,7 +593,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       await this._taskQueue.markProcessing(task.id);
 
       // Hatch drone for this task
-      const drone = await this.hatchInHive(task.hiveId, task.worktreeConfig, task.droneConfig);
+      const drone = await this._hatchInHive(task.hiveId, task.worktreeConfig, task.droneConfig);
 
       // Start the task
       void drone

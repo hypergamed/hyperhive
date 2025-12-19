@@ -145,6 +145,10 @@ export interface CreateDroneBody {
   tools?: string[];
   permissionMode?: PermissionMode;
   metadata?: Record<string, unknown>;
+  /** Optional hive ID to associate the drone with */
+  hiveId?: string;
+  /** Optional worktree ID to assign the drone to */
+  worktreeId?: string;
 }
 
 export interface BuzzDroneBody {
@@ -262,4 +266,119 @@ export interface AskUserQuestionInput {
 
 export interface AskUserQuestionResponse {
   answers: Record<string, string>; // question text -> selected label(s), comma-separated for multi
+}
+
+// ==================== Hive Types ====================
+
+export type WorktreeStatus = "creating" | "ready" | "in-use" | "removing" | "error";
+
+export type WorktreeCleanupPolicy = "manual" | "on-complete" | "on-error";
+
+export interface HiveRepository {
+  name: string;
+  path: string;
+  defaultBranch?: string;
+}
+
+export interface HiveInfo {
+  id: string;
+  name?: string;
+  repositories: HiveRepository[];
+  worktreeBaseDir?: string;
+  cleanupPolicy: WorktreeCleanupPolicy;
+  activeWorktreeCount: number;
+  createdAt: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface WorktreeInfo {
+  id: string;
+  hiveId: string;
+  repositoryName: string;
+  path: string;
+  branch: string;
+  status: WorktreeStatus;
+  droneId?: string;
+  createdAt: string;
+  lastActivityAt?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface WorktreeConfig {
+  repositoryName: string;
+  branch?: string;
+  newBranch?: string;
+  suffix?: string;
+}
+
+/**
+ * Request body for creating a worktree without a drone.
+ */
+export interface CreateWorktreeBody {
+  repositoryName: string;
+  branch?: string;
+  newBranch?: string;
+  suffix?: string;
+}
+
+export interface RegisterHiveBody {
+  id: string;
+  name?: string;
+  repositories: {
+    name: string;
+    path: string;
+    defaultBranch?: string;
+  }[];
+  worktreeBaseDir?: string;
+  cleanupPolicy?: WorktreeCleanupPolicy;
+  metadata?: Record<string, unknown>;
+}
+
+// ==================== Queue Types ====================
+
+export type QueuedTaskStatus = "pending" | "processing" | "completed" | "cancelled" | "failed";
+
+export type TaskPriority = 1 | 2 | 3 | 4 | 5;
+
+export interface QueuedTask {
+  id: string;
+  hiveId: string;
+  repositoryName: string;
+  worktreeConfig: WorktreeConfig;
+  droneConfig?: Omit<CreateDroneBody, "cwd">;
+  prompt: string;
+  priority: TaskPriority;
+  status: QueuedTaskStatus;
+  droneId?: string;
+  worktreeId?: string;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+  error?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface TaskQueueInfo {
+  pendingCount: number;
+  processingCount: number;
+  completedCount: number;
+  failedCount: number;
+  totalCount: number;
+}
+
+export interface EnqueueTaskBody {
+  hiveId: string;
+  repositoryName: string;
+  worktreeConfig: WorktreeConfig;
+  droneConfig?: Omit<CreateDroneBody, "cwd">;
+  prompt: string;
+  priority?: TaskPriority;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ListTasksQuery {
+  hiveId?: string;
+  status?: QueuedTaskStatus;
+  limit?: number;
+  offset?: number;
 }

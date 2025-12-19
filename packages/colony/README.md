@@ -210,25 +210,26 @@ const hive = colony.registerHive({
 });
 ```
 
-### Hatching in a Hive
+### Creating Worktrees and Drones
 
 ```typescript
-// Creates worktree and hatches drone
-const drone = await colony.hatchInHive(
-  "my-project",
-  {
-    repositoryName: "main",
-    newBranch: "feat/user-auth",
-  },
-  {
-    model: "sonnet",
-    systemPrompt: "Implement user authentication",
-  }
-);
+// Step 1: Create a worktree
+const worktree = await colony.createWorktree("my-project", {
+  repositoryName: "main",
+  newBranch: "feat/user-auth",
+});
 
-// drone.cwd = worktree path
-// drone.hiveId = "my-project"
-// drone.worktreeId = "wt_xxx"
+// Step 2: Hatch a drone in the worktree
+const drone = await colony.hatch({
+  cwd: worktree.path,
+  model: "sonnet",
+  systemPrompt: "Implement user authentication",
+  hiveId: "my-project",
+  worktreeId: worktree.id,
+});
+
+// Assign drone to worktree for tracking
+colony.hiveManager.assignDroneToWorktree(drone.id, worktree.id);
 
 await drone.buzz("Add login functionality");
 
@@ -276,6 +277,29 @@ interface WorktreeManager {
 }
 ```
 
+### Standalone Worktree Operations
+
+You can create and manage worktrees independently of drones:
+
+```typescript
+// Create a worktree without spawning a drone
+const worktree = await colony.createWorktree("my-project", {
+  repositoryName: "main",
+  newBranch: "feat/experiment",
+});
+
+console.log(worktree.path); // /path/to/.hyperhive-worktrees/main-wt_xxx
+
+// Get a specific worktree
+const wt = colony.getWorktree(worktree.id);
+
+// Remove a worktree
+await colony.removeWorktree(worktree.id);
+
+// Force remove (even if drone is assigned)
+await colony.removeWorktree(worktree.id, { force: true });
+```
+
 ### Default: Git Worktrees
 
 The `DefaultWorktreeManager` uses git CLI commands:
@@ -283,6 +307,21 @@ The `DefaultWorktreeManager` uses git CLI commands:
 - `git worktree add` - creates isolated working directory
 - `git worktree remove` - cleans up worktree
 - `git worktree list` - lists existing worktrees
+
+### Validation
+
+The `DefaultWorktreeManager` validates before creating worktrees:
+
+1. **Repository Validation** - Checks that the path is a valid git repository
+2. **Branch Validation** - Checks that the specified branch exists (for existing branches)
+
+```typescript
+// These will fail with descriptive errors:
+await colony.createWorktree("my-hive", {
+  repositoryName: "main",
+  branch: "non-existent-branch", // Error: Branch "non-existent-branch" does not exist
+});
+```
 
 ### Custom WorktreeManager
 
@@ -347,13 +386,19 @@ Tasks automatically queue when worktrees are busy.
 const colony = new AIColony();
 // TaskQueue enabled by default
 
-// First drone gets worktree immediately
-const drone1 = await colony.hatchInHive("my-project", {
+// First drone - create worktree manually
+const worktree1 = await colony.createWorktree("my-project", {
   repositoryName: "main",
   newBranch: "feat/task-1",
 });
+const drone1 = await colony.hatch({
+  cwd: worktree1.path,
+  hiveId: "my-project",
+  worktreeId: worktree1.id,
+});
+colony.hiveManager.assignDroneToWorktree(drone1.id, worktree1.id);
 
-// Second task is queued (repo busy)
+// Queue additional tasks (auto-processed when worktree available)
 const taskId = await colony.enqueueTask({
   hiveId: "my-project",
   repositoryName: "main",
@@ -656,11 +701,12 @@ class AIColony {
   getHive(hiveId: string): Hive | undefined;
   listHives(): HiveInfo[];
   removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void>;
-  hatchInHive(
-    hiveId: string,
-    worktreeConfig: WorktreeConfig,
-    droneConfig?: Partial<DroneConfig>
-  ): Promise<Drone>;
+  readonly hiveManager: HiveManager; // For advanced worktree operations
+
+  // Worktree management
+  createWorktree(hiveId: string, config: WorktreeConfig): Promise<Worktree>;
+  getWorktree(worktreeId: string): Worktree | undefined;
+  removeWorktree(worktreeId: string, options?: { force?: boolean }): Promise<void>;
   listWorktrees(hiveId: string): WorktreeInfo[];
   getWorktreeForDrone(droneId: string): Worktree | undefined;
 
@@ -786,13 +832,18 @@ const colony = new AIColony({
   }),
 });
 
-const drone = await colony.hatchInHive("my-project", worktreeConfig, {
+const worktree = await colony.createWorktree("my-project", worktreeConfig);
+const drone = await colony.hatch({
+  cwd: worktree.path,
+  hiveId: "my-project",
+  worktreeId: worktree.id,
   worker: {
     type: "docker",
     volumes: ["/shared:/shared"],
     env: { NODE_ENV: "production" },
   },
 });
+colony.hiveManager.assignDroneToWorktree(drone.id, worktree.id);
 ```
 
 #### KubernetesWorker
@@ -808,7 +859,11 @@ const colony = new AIColony({
   }),
 });
 
-const drone = await colony.hatchInHive("my-project", worktreeConfig, {
+const worktree = await colony.createWorktree("my-project", worktreeConfig);
+const drone = await colony.hatch({
+  cwd: worktree.path,
+  hiveId: "my-project",
+  worktreeId: worktree.id,
   worker: {
     type: "k8s",
     resources: {
@@ -817,6 +872,7 @@ const drone = await colony.hatchInHive("my-project", worktreeConfig, {
     },
   },
 });
+colony.hiveManager.assignDroneToWorktree(drone.id, worktree.id);
 ```
 
 #### SSHWorker

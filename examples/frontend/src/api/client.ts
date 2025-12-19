@@ -8,9 +8,19 @@ import type {
   GetHistoryOptions,
   AllHistoryResponse,
   GetAllHistoryOptions,
+  HiveInfo,
+  RegisterHiveBody,
+  WorktreeInfo,
+  CreateWorktreeBody,
+  QueuedTask,
+  TaskQueueInfo,
+  EnqueueTaskBody,
+  ListTasksQuery,
 } from "./types";
 
-const API_BASE = "/api/drones";
+const API_DRONES = "/api/drones";
+const API_HIVES = "/api/hives";
+const API_QUEUE = "/api/queue";
 
 class ApiError extends Error {
   constructor(
@@ -35,11 +45,13 @@ async function handleResponse<T>(response: Response): Promise<T> {
 }
 
 export const api = {
+  // ==================== Drone Methods ====================
+
   /**
    * List all drones.
    */
   async listDrones(): Promise<DroneInfo[]> {
-    const response = await fetch(API_BASE);
+    const response = await fetch(API_DRONES);
     return handleResponse<DroneInfo[]>(response);
   },
 
@@ -47,7 +59,7 @@ export const api = {
    * Get a single drone by ID.
    */
   async getDrone(id: string): Promise<DroneInfo> {
-    const response = await fetch(`${API_BASE}/${id}`);
+    const response = await fetch(`${API_DRONES}/${id}`);
     return handleResponse<DroneInfo>(response);
   },
 
@@ -55,7 +67,7 @@ export const api = {
    * Create a new drone.
    */
   async createDrone(body: CreateDroneBody): Promise<DroneInfo> {
-    const response = await fetch(API_BASE, {
+    const response = await fetch(API_DRONES, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -67,7 +79,7 @@ export const api = {
    * Retire (delete) a drone.
    */
   async retireDrone(id: string): Promise<{ success: boolean }> {
-    const response = await fetch(`${API_BASE}/${id}`, {
+    const response = await fetch(`${API_DRONES}/${id}`, {
       method: "DELETE",
     });
     return handleResponse<{ success: boolean }>(response);
@@ -77,7 +89,7 @@ export const api = {
    * Send a buzz via REST (waits for completion).
    */
   async buzz(id: string, body: BuzzDroneBody): Promise<BuzzResponse> {
-    const response = await fetch(`${API_BASE}/${id}/buzz`, {
+    const response = await fetch(`${API_DRONES}/${id}/buzz`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -89,7 +101,7 @@ export const api = {
    * Interrupt a drone's current operation.
    */
   async interrupt(id: string): Promise<{ success: boolean; status: string }> {
-    const response = await fetch(`${API_BASE}/${id}/interrupt`, {
+    const response = await fetch(`${API_DRONES}/${id}/interrupt`, {
       method: "POST",
     });
     return handleResponse<{ success: boolean; status: string }>(response);
@@ -110,7 +122,7 @@ export const api = {
       params.set("offset", String(options.offset));
     }
     const query = params.toString();
-    const url = `${API_BASE}/${id}/history${query ? `?${query}` : ""}`;
+    const url = `${API_DRONES}/${id}/history${query ? `?${query}` : ""}`;
     const response = await fetch(url);
     return handleResponse<HistoryResponse>(response);
   },
@@ -136,7 +148,7 @@ export const api = {
       params.set("sortOrder", options.sortOrder);
     }
     const query = params.toString();
-    const url = `${API_BASE}/history${query ? `?${query}` : ""}`;
+    const url = `${API_DRONES}/history${query ? `?${query}` : ""}`;
     const response = await fetch(url);
     return handleResponse<AllHistoryResponse>(response);
   },
@@ -147,7 +159,148 @@ export const api = {
   getWebSocketUrl(id: string): string {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host;
-    return `${protocol}//${host}${API_BASE}/${id}/ws`;
+    return `${protocol}//${host}${API_DRONES}/${id}/ws`;
+  },
+
+  // ==================== Hive Methods ====================
+
+  /**
+   * List all hives.
+   */
+  async listHives(): Promise<HiveInfo[]> {
+    const response = await fetch(API_HIVES);
+    return handleResponse<HiveInfo[]>(response);
+  },
+
+  /**
+   * Get a single hive by ID.
+   */
+  async getHive(id: string): Promise<HiveInfo> {
+    const response = await fetch(`${API_HIVES}/${id}`);
+    return handleResponse<HiveInfo>(response);
+  },
+
+  /**
+   * Register a new hive.
+   */
+  async registerHive(body: RegisterHiveBody): Promise<HiveInfo> {
+    const response = await fetch(API_HIVES, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return handleResponse<HiveInfo>(response);
+  },
+
+  /**
+   * Remove a hive.
+   */
+  async removeHive(id: string): Promise<{ success: boolean }> {
+    const response = await fetch(`${API_HIVES}/${id}`, {
+      method: "DELETE",
+    });
+    return handleResponse<{ success: boolean }>(response);
+  },
+
+  /**
+   * Get worktrees for a hive.
+   */
+  async getWorktrees(hiveId: string): Promise<WorktreeInfo[]> {
+    const response = await fetch(`${API_HIVES}/${hiveId}/worktrees`);
+    return handleResponse<WorktreeInfo[]>(response);
+  },
+
+  /**
+   * Get a single worktree by ID.
+   */
+  async getWorktree(hiveId: string, worktreeId: string): Promise<WorktreeInfo> {
+    const response = await fetch(`${API_HIVES}/${hiveId}/worktrees/${worktreeId}`);
+    return handleResponse<WorktreeInfo>(response);
+  },
+
+  /**
+   * Create a worktree without a drone.
+   */
+  async createWorktree(hiveId: string, body: CreateWorktreeBody): Promise<WorktreeInfo> {
+    const response = await fetch(`${API_HIVES}/${hiveId}/worktrees`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return handleResponse<WorktreeInfo>(response);
+  },
+
+  /**
+   * Remove a worktree.
+   */
+  async removeWorktree(hiveId: string, worktreeId: string): Promise<{ success: boolean }> {
+    const response = await fetch(`${API_HIVES}/${hiveId}/worktrees/${worktreeId}`, {
+      method: "DELETE",
+    });
+    return handleResponse<{ success: boolean }>(response);
+  },
+
+  // ==================== Queue Methods ====================
+
+  /**
+   * Get queue info (counts).
+   */
+  async getQueueInfo(): Promise<TaskQueueInfo> {
+    const response = await fetch(`${API_QUEUE}/info`);
+    return handleResponse<TaskQueueInfo>(response);
+  },
+
+  /**
+   * List queued tasks with optional filtering.
+   */
+  async listTasks(options?: ListTasksQuery): Promise<QueuedTask[]> {
+    const params = new URLSearchParams();
+    if (options?.hiveId !== undefined) {
+      params.set("hiveId", options.hiveId);
+    }
+    if (options?.status !== undefined) {
+      params.set("status", options.status);
+    }
+    if (options?.limit !== undefined) {
+      params.set("limit", String(options.limit));
+    }
+    if (options?.offset !== undefined) {
+      params.set("offset", String(options.offset));
+    }
+    const query = params.toString();
+    const url = `${API_QUEUE}${query ? `?${query}` : ""}`;
+    const response = await fetch(url);
+    return handleResponse<QueuedTask[]>(response);
+  },
+
+  /**
+   * Get a single task by ID.
+   */
+  async getTask(taskId: string): Promise<QueuedTask> {
+    const response = await fetch(`${API_QUEUE}/${taskId}`);
+    return handleResponse<QueuedTask>(response);
+  },
+
+  /**
+   * Enqueue a new task.
+   */
+  async enqueueTask(body: EnqueueTaskBody): Promise<QueuedTask> {
+    const response = await fetch(API_QUEUE, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return handleResponse<QueuedTask>(response);
+  },
+
+  /**
+   * Cancel a queued task.
+   */
+  async cancelTask(taskId: string): Promise<{ success: boolean }> {
+    const response = await fetch(`${API_QUEUE}/${taskId}`, {
+      method: "DELETE",
+    });
+    return handleResponse<{ success: boolean }>(response);
   },
 };
 

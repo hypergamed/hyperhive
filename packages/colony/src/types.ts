@@ -291,13 +291,13 @@ export interface DroneConfig {
 
   /**
    * ID of the hive this drone is associated with.
-   * Set automatically when using hatchInHive().
+   * Should be provided when creating a drone that works within a hive's worktree.
    */
   hiveId?: string | undefined;
 
   /**
    * ID of the worktree this drone is using.
-   * Set automatically when using hatchInHive().
+   * Should be provided when creating a drone that works within a hive's worktree.
    */
   worktreeId?: string | undefined;
 }

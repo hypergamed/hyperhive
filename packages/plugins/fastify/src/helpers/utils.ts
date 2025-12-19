@@ -13,12 +13,19 @@ export const DEFAULT_DECORATOR_NAME = "colony";
  * @param fastify - Fastify instance with colony decorator
  * @param decoratorName - Name of the decorator (defaults to "colony")
  * @returns The AIColony instance
+ * @throws Error if colony is not found on the Fastify instance
  */
 export function getColony(
   fastify: FastifyInstance,
   decoratorName: string = DEFAULT_DECORATOR_NAME
 ): AIColony {
-  return (fastify as unknown as Record<string, AIColony>)[decoratorName];
+  const colony = (fastify as unknown as Record<string, AIColony | undefined>)[decoratorName];
+  if (!colony) {
+    throw new Error(
+      `Colony not found on Fastify instance. Make sure hyperhiveCorePlugin is registered before route plugins.`
+    );
+  }
+  return colony;
 }
 
 /**

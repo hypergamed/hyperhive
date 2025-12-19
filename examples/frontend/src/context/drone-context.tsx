@@ -1,4 +1,12 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { api } from "../api/client";
 import type { DroneInfo, CreateDroneBody } from "../api/types";
 
@@ -13,6 +21,12 @@ interface DroneContextValue {
   retireDrone: (id: string) => Promise<void>;
   getDrone: (id: string) => DroneInfo | undefined;
   updateDroneStatus: (id: string, updates: Partial<DroneInfo>) => void;
+
+  // Computed lists
+  dronesAwaitingInput: DroneInfo[];
+  sortedDrones: DroneInfo[];
+  awaitingCount: number;
+  runningCount: number;
 }
 
 const DroneContext = createContext<DroneContextValue | null>(null);
@@ -34,6 +48,38 @@ export function DroneProvider({ children }: DroneProviderProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
+
+  // Computed: drones awaiting input
+  const dronesAwaitingInput = useMemo(
+    () => drones.filter((d) => d.status === "awaiting_input"),
+    [drones]
+  );
+
+  // Computed: sorted drones (awaiting input first, then by status priority)
+  const sortedDrones = useMemo(() => {
+    const statusPriority: Record<string, number> = {
+      awaiting_input: 0,
+      thinking: 1,
+      tool_running: 2,
+      error: 3,
+      idle: 4,
+    };
+
+    return [...drones].sort((a, b) => {
+      const priorityA = statusPriority[a.status] ?? 5;
+      const priorityB = statusPriority[b.status] ?? 5;
+      if (priorityA !== priorityB) return priorityA - priorityB;
+      // Secondary sort by creation date (newest first)
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [drones]);
+
+  // Computed counts
+  const awaitingCount = dronesAwaitingInput.length;
+  const runningCount = useMemo(
+    () => drones.filter((d) => d.status === "thinking" || d.status === "tool_running").length,
+    [drones]
+  );
 
   const refreshDrones = useCallback(async () => {
     try {
@@ -95,6 +141,10 @@ export function DroneProvider({ children }: DroneProviderProps) {
     retireDrone,
     getDrone,
     updateDroneStatus,
+    dronesAwaitingInput,
+    sortedDrones,
+    awaitingCount,
+    runningCount,
   };
 
   return <DroneContext.Provider value={value}>{children}</DroneContext.Provider>;
