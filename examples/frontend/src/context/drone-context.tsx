@@ -14,8 +14,6 @@ interface DroneContextValue {
   drones: DroneInfo[];
   loading: boolean;
   error: string | null;
-  showCreateModal: boolean;
-  setShowCreateModal: (show: boolean) => void;
   refreshDrones: () => Promise<void>;
   createDrone: (body: CreateDroneBody) => Promise<DroneInfo>;
   retireDrone: (id: string) => Promise<void>;
@@ -47,7 +45,6 @@ export function DroneProvider({ children }: DroneProviderProps) {
   const [drones, setDrones] = useState<DroneInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showCreateModal, setShowCreateModal] = useState(false);
 
   // Computed: drones awaiting input
   const dronesAwaitingInput = useMemo(
@@ -134,8 +131,6 @@ export function DroneProvider({ children }: DroneProviderProps) {
     drones,
     loading,
     error,
-    showCreateModal,
-    setShowCreateModal,
     refreshDrones,
     createDrone,
     retireDrone,

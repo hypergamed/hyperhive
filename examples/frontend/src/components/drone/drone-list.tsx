@@ -1,10 +1,11 @@
+import { Link } from "react-router-dom";
 import { useDroneContext } from "../../context/drone-context";
 import { DroneCard } from "./drone-card";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 
 export function DroneList() {
-  const { drones, loading, error, retireDrone, setShowCreateModal } = useDroneContext();
+  const { drones, loading, error, retireDrone } = useDroneContext();
 
   if (loading && drones.length === 0) {
     return (
@@ -46,20 +47,20 @@ export function DroneList() {
           </svg>
         </div>
         <h3 className="text-lg font-medium text-text-primary mb-2">No drones yet</h3>
-        <p className="text-text-secondary mb-4">
-          Create your first drone to start chatting with Claude
-        </p>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setShowCreateModal(true);
-          }}
-        >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-          </svg>
-          Create Drone
-        </Button>
+        <p className="text-text-secondary mb-4">Create a worktree in a hive to spawn a drone</p>
+        <Link to="/hives">
+          <Button variant="primary">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                d="M12 4v16m8-8H4"
+              />
+            </svg>
+            Go to Hives
+          </Button>
+        </Link>
       </div>
     );
   }

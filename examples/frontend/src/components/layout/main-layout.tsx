@@ -3,7 +3,6 @@ import { Header } from "./header";
 import { TreeSidebar } from "./tree-sidebar";
 import { ContextDrawer } from "./context-drawer";
 import { StatusBar } from "./status-bar";
-import { CreateDroneModal } from "../drone/create-drone-modal";
 import { RegisterHiveModal, CreateWorktreeModal } from "../hive";
 import { EnqueueTaskModal } from "../queue";
 import { useDrawerContext } from "../../context/drawer-context";
@@ -36,7 +35,6 @@ export function MainLayout({ children }: MainLayoutProps) {
       <StatusBar />
 
       {/* Modals */}
-      <CreateDroneModal />
       <RegisterHiveModal />
       <CreateWorktreeModal />
       <EnqueueTaskModal />

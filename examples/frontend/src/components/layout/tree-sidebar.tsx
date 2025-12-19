@@ -14,6 +14,7 @@ import { useHiveContext } from "../../context/hive-context";
 import { useDroneContext } from "../../context/drone-context";
 import { StatusIndicator } from "../ui/status-indicator";
 import { Badge } from "../ui/badge";
+import { IconButton } from "../ui/icon-button";
 
 /**
  * Tree-based sidebar navigation with hive-centric hierarchy.
@@ -33,7 +34,7 @@ import { Badge } from "../ui/badge";
  */
 export function TreeSidebar() {
   const location = useLocation();
-  const { hives, loading: hivesLoading, setCurrentHiveId } = useHiveContext();
+  const { hives, loading: hivesLoading, setCurrentHiveId, setShowRegisterModal } = useHiveContext();
   const { sortedDrones, awaitingCount } = useDroneContext();
 
   const [expandedHives, setExpandedHives] = useState<Set<string>>(new Set());
@@ -84,14 +85,18 @@ export function TreeSidebar() {
         <SectionHeader
           label="Hives"
           icon={<GitBranch className="w-4 h-4" />}
+          to="/hives"
           action={
-            <Link
-              to="/hives"
-              className="p-1 hover:bg-[var(--color-bg-hover)] rounded transition-colors"
-              title="View all hives"
-            >
-              <Plus className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
-            </Link>
+            <IconButton
+              icon={<Plus className="w-3.5 h-3.5" />}
+              size="xs"
+              label="Register new hive"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setShowRegisterModal(true);
+              }}
+            />
           }
         />
 
@@ -278,6 +283,7 @@ interface SectionHeaderProps {
   onToggle?: () => void;
   action?: React.ReactNode;
   badge?: React.ReactNode;
+  to?: string;
 }
 
 function SectionHeader({
@@ -288,19 +294,12 @@ function SectionHeader({
   onToggle,
   action,
   badge,
+  to,
 }: SectionHeaderProps) {
-  return (
-    <div
-      className={`
-        flex items-center gap-2 px-3 py-2 mt-4 mb-1
-        text-xs font-semibold uppercase tracking-wider
-        text-[var(--color-text-muted)]
-        ${expandable ? "cursor-pointer hover:text-[var(--color-text-secondary)]" : ""}
-      `}
-      onClick={expandable ? onToggle : undefined}
-    >
+  const content = (
+    <>
       {expandable && (
-        <button className="p-0.5">
+        <button className="p-0.5 cursor-pointer">
           {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
         </button>
       )}
@@ -308,6 +307,27 @@ function SectionHeader({
       <span className="flex-1">{label}</span>
       {badge}
       {action}
+    </>
+  );
+
+  const className = `
+    flex items-center gap-2 px-3 py-2 mt-4 mb-1
+    text-xs font-semibold uppercase tracking-wider
+    text-[var(--color-text-muted)]
+    ${expandable || to ? "cursor-pointer hover:text-[var(--color-text-secondary)]" : ""}
+  `;
+
+  if (to) {
+    return (
+      <Link to={to} className={className}>
+        {content}
+      </Link>
+    );
+  }
+
+  return (
+    <div className={className} onClick={expandable ? onToggle : undefined}>
+      {content}
     </div>
   );
 }

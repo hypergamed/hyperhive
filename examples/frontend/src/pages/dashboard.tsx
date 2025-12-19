@@ -27,14 +27,9 @@ import { StatusIndicator } from "../components/ui/status-indicator";
  * - Queue Overview: Summary of queued tasks
  */
 export function Dashboard() {
-  const {
-    drones,
-    runningCount,
-    awaitingCount,
-    setShowCreateModal: setShowDroneModal,
-  } = useDroneContext();
+  const { drones, runningCount, awaitingCount } = useDroneContext();
   const { hives, loading: hivesLoading, setShowRegisterModal } = useHiveContext();
-  const { queueInfo, pendingTasks, processingTasks } = useQueueContext();
+  const { queueInfo, pendingTasks, processingTasks, setShowEnqueueModal } = useQueueContext();
 
   // Calculate total active worktrees across all hives
   const totalWorktrees = hives.reduce((sum, h) => sum + h.activeWorktreeCount, 0);
@@ -65,11 +60,11 @@ export function Dashboard() {
             </Button>
             <Button
               onClick={() => {
-                setShowDroneModal(true);
+                setShowEnqueueModal(true);
               }}
             >
-              <Plus className="w-4 h-4" />
-              New Drone
+              <ListTodo className="w-4 h-4" />
+              Enqueue Task
             </Button>
           </div>
         </div>

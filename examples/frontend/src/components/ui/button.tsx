@@ -57,6 +57,7 @@ export function Button({
         inline-flex items-center justify-center gap-2
         rounded-lg font-medium
         transition-all duration-200
+        cursor-pointer
         disabled:cursor-not-allowed disabled:opacity-50
         ${variantClasses[variant]}
         ${sizeClasses[size]}
