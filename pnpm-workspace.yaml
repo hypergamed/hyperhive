@@ -1,6 +1,8 @@
 packages:
   - "packages/colony"
   - "packages/plugins/*"
+  - "examples/frontend"
+  - "examples/servers/*"
   - "packages/storages/*"
   - "packages/observability/*"
   - "packages/security/*"
