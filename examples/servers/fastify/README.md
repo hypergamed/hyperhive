@@ -7,6 +7,7 @@ A complete example demonstrating the `@hyperhive/plugin-fastify` with a React fr
 - **REST API** - Full CRUD operations for drones
 - **WebSocket Streaming** - Real-time message streaming and tool execution updates
 - **Tool Visualization** - See tool inputs, outputs, and execution status
+- **Interactive Tools** - Handle user input requests (AskUserQuestion UI)
 - **Multiple Drone Sessions** - Manage multiple concurrent LLM sessions
 
 ## Prerequisites
@@ -89,6 +90,8 @@ Connect to `/api/drones/:id/ws` for real-time streaming.
 ```typescript
 { type: "buzz", content: "Your prompt here" }
 { type: "interrupt" }
+{ type: "tool:respond", id: "event_id", data: { answers: {...} } }
+{ type: "tool:skip", id: "event_id", reason: "User cancelled" }
 { type: "ping" }
 ```
 
@@ -100,7 +103,8 @@ Connect to `/api/drones/:id/ws` for real-time streaming.
 { type: "message", data: AssistantMessage }
 { type: "tool:start", data: ToolStartEvent }
 { type: "tool:end", data: ToolEndEvent }
-{ type: "status", status: DroneStatus }
+{ type: "tool:input", data: { id, toolId, tool, input, timeoutMs? } }
+{ type: "status", status: DroneStatus }  // includes "awaiting_input"
 { type: "complete", data: CompleteEvent }
 { type: "error", error: string, code?: string }
 { type: "interrupted" }

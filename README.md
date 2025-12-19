@@ -63,6 +63,40 @@ claudeDrone.on("message", (msg) => {
 await claudeDrone.buzz("Fix the authentication bug");
 ```
 
+### Interactive Tools
+
+Hyperhive supports interactive tools that pause execution to request user input:
+
+```typescript
+const colony = new AIColony({
+  defaults: {
+    interactiveTools: ["AskUserQuestion"], // Built-in by default
+    inputTimeoutMs: 60000, // 60 second timeout
+  },
+});
+
+const drone = await colony.hatch({ cwd: "/project" });
+
+// Handle interactive tool input via events
+drone.on("tool:input", (event) => {
+  if (event.tool === "AskUserQuestion") {
+    // Present questions to user, collect answers
+    event.respond({ answers: { "Which option?": "Option A" } });
+  }
+});
+
+// Or use auto-response callback
+const drone = await colony.hatch({
+  cwd: "/project",
+  onToolInput: async (event) => {
+    // Return response directly
+    return { answers: { "Which option?": "Option A" } };
+  },
+});
+```
+
+See [@hyperhive/colony](./packages/colony) for full documentation.
+
 ### Fastify Integration
 
 ```typescript

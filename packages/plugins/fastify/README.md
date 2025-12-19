@@ -183,6 +183,12 @@ Connect to `ws://localhost:3000/api/drones/:id/ws` for real-time streaming.
 // Interrupt current operation
 { type: "interrupt" }
 
+// Respond to interactive tool input
+{ type: "tool:respond", id: "event_id", data: { answers: { "Question?": "Answer" } } }
+
+// Skip interactive tool input
+{ type: "tool:skip", id: "event_id", reason: "User cancelled" }
+
 // Keep-alive ping
 { type: "ping" }
 ```
@@ -205,8 +211,11 @@ Connect to `ws://localhost:3000/api/drones/:id/ws` for real-time streaming.
 // Tool execution completed
 { type: "tool:end", data: { id, tool, result, isError, durationMs } }
 
+// Interactive tool requesting user input
+{ type: "tool:input", data: { id, toolId, tool, input, timeoutMs? } }
+
 // Status change
-{ type: "status", status: "idle" | "thinking" | "tool_running" | "error" }
+{ type: "status", status: "idle" | "thinking" | "tool_running" | "awaiting_input" | "error" }
 
 // Buzz completed
 { type: "complete", data: { success, usage, durationMs } }
@@ -219,6 +228,52 @@ Connect to `ws://localhost:3000/api/drones/:id/ws` for real-time streaming.
 
 // Pong response
 { type: "pong" }
+```
+
+### Interactive Tools via WebSocket
+
+When a drone uses an interactive tool (like `AskUserQuestion`), the server sends a `tool:input` message. The client must respond with either `tool:respond` or `tool:skip`.
+
+#### Example Flow
+
+```typescript
+// 1. Server sends tool:input when interactive tool is invoked
+{
+  type: "tool:input",
+  data: {
+    id: "input_abc123",
+    toolId: "tool_xyz789",
+    tool: "AskUserQuestion",
+    input: {
+      questions: [
+        {
+          question: "Which database do you want to use?",
+          header: "Database",
+          options: [
+            { label: "PostgreSQL", description: "Relational database" },
+            { label: "MongoDB", description: "Document database" }
+          ],
+          multiSelect: false
+        }
+      ]
+    },
+    timeoutMs: 60000
+  }
+}
+
+// 2. Client responds with user's answer
+{
+  type: "tool:respond",
+  id: "input_abc123",
+  data: { answers: { "Which database do you want to use?": "PostgreSQL" } }
+}
+
+// Or skip the input
+{
+  type: "tool:skip",
+  id: "input_abc123",
+  reason: "User cancelled"
+}
 ```
 
 ## Plugin Options
@@ -256,6 +311,7 @@ interface PluginHooks {
   onComplete?: (drone: Drone, result: CompleteEvent, context: HookContext) => void | Promise<void>;
   onToolStart?: (drone: Drone, event: ToolStartEvent, context: HookContext) => void | Promise<void>;
   onToolEnd?: (drone: Drone, event: ToolEndEvent, context: HookContext) => void | Promise<void>;
+  onToolInput?: (drone: Drone, event: ToolInputEvent, context: HookContext) => void | Promise<void>;
   onError?: (drone: Drone, error: Error, context: HookContext) => void | Promise<void>;
 }
 

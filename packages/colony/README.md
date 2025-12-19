@@ -92,6 +92,8 @@ interface ColonyConfig {
     maxThinkingTokens?: number;
     shell?: string;
     env?: Record<string, string>;
+    interactiveTools?: string[]; // Tools requiring user input
+    inputTimeoutMs?: number; // Timeout for interactive tool input
   };
   agents?: Record<string, AgentDefinition>;
   historyStore?: HistoryStore; // Custom history store (default: InMemoryHistoryStore)
@@ -106,19 +108,22 @@ interface ColonyConfig {
 
 ### Drone Options
 
-| Option              | Type                                                          | Default       | Description                         |
-| ------------------- | ------------------------------------------------------------- | ------------- | ----------------------------------- |
-| `cwd`               | `string`                                                      | (required)    | Working directory                   |
-| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`    | Model tier                          |
-| `tools`             | `string[]`                                                    | `[]`          | Available tools (empty = all tools) |
-| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"`   | Permission mode                     |
-| `maxThinkingTokens` | `number`                                                      | `undefined`   | Max tokens for extended thinking    |
-| `systemPrompt`      | `string`                                                      | `undefined`   | Custom system prompt                |
-| `agents`            | `Record<string, AgentDefinition>`                             | `undefined`   | Custom agent definitions            |
-| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined`   | MCP server configurations           |
-| `shell`             | `string`                                                      | `"/bin/bash"` | Shell for Bash commands             |
-| `env`               | `Record<string, string>`                                      | `{}`          | Additional environment variables    |
-| `metadata`          | `Record<string, unknown>`                                     | `{}`          | Custom metadata                     |
+| Option              | Type                                                          | Default               | Description                                |
+| ------------------- | ------------------------------------------------------------- | --------------------- | ------------------------------------------ |
+| `cwd`               | `string`                                                      | (required)            | Working directory                          |
+| `model`             | `"sonnet" \| "opus" \| "haiku"`                               | `"sonnet"`            | Model tier                                 |
+| `tools`             | `string[]`                                                    | `[]`                  | Available tools (empty = all tools)        |
+| `permissionMode`    | `"default" \| "acceptEdits" \| "bypassPermissions" \| "plan"` | `"default"`           | Permission mode                            |
+| `maxThinkingTokens` | `number`                                                      | `undefined`           | Max tokens for extended thinking           |
+| `systemPrompt`      | `string`                                                      | `undefined`           | Custom system prompt                       |
+| `agents`            | `Record<string, AgentDefinition>`                             | `undefined`           | Custom agent definitions                   |
+| `mcpServers`        | `Record<string, McpServerConfig>`                             | `undefined`           | MCP server configurations                  |
+| `shell`             | `string`                                                      | `"/bin/bash"`         | Shell for Bash commands                    |
+| `env`               | `Record<string, string>`                                      | `{}`                  | Additional environment variables           |
+| `metadata`          | `Record<string, unknown>`                                     | `{}`                  | Custom metadata                            |
+| `interactiveTools`  | `string[]`                                                    | `["AskUserQuestion"]` | Tools that require user input              |
+| `onToolInput`       | `ToolInputHandler`                                            | `undefined`           | Callback for auto-responding to tool input |
+| `inputTimeoutMs`    | `number`                                                      | `undefined`           | Timeout for interactive tool input (ms)    |
 
 ### Permission Modes
 
@@ -227,19 +232,139 @@ const colony = new AIColony({
 });
 ```
 
+## Interactive Tools
+
+Interactive tools are tools that pause execution to request user input before continuing. The built-in `AskUserQuestion` tool is always included by default.
+
+### Configuration
+
+```typescript
+const colony = new AIColony({
+  defaults: {
+    interactiveTools: ["AskUserQuestion", "ExitPlanMode"], // Additional interactive tools
+    inputTimeoutMs: 60000, // Global timeout (60 seconds)
+  },
+});
+
+const drone = await colony.hatch({
+  cwd: "/project",
+  interactiveTools: ["AskUserQuestion"], // Override defaults (built-ins always included)
+  inputTimeoutMs: 30000, // Override global timeout
+  onToolInput: async (event) => {
+    // Optional auto-response callback
+    return { answers: { "Question?": "Answer" } };
+  },
+});
+```
+
+### Handling Tool Input
+
+There are two ways to handle interactive tool input:
+
+#### 1. Event Listener (Recommended for UI)
+
+```typescript
+drone.on("tool:input", (event) => {
+  console.log(`Tool ${event.tool} is requesting input`);
+  console.log("Input data:", event.input);
+
+  // For AskUserQuestion, input contains: { questions: [...] }
+  if (event.tool === "AskUserQuestion") {
+    // Present questions to user via UI
+    // When user responds:
+    event.respond({ answers: { "Which option?": "Option A" } });
+  }
+});
+```
+
+#### 2. Auto-Response Callback
+
+```typescript
+const drone = await colony.hatch({
+  cwd: "/project",
+  onToolInput: async (event) => {
+    // Automatically respond to tool input
+    if (event.tool === "AskUserQuestion") {
+      return { answers: { "Confirm?": "Yes" } };
+    }
+    // Return undefined to let event listeners handle it
+  },
+});
+```
+
+### ToolInputEvent Interface
+
+```typescript
+interface ToolInputEvent {
+  readonly id: string; // Unique event ID
+  readonly toolId: string; // SDK tool call ID
+  readonly tool: string; // Tool name (e.g., "AskUserQuestion")
+  readonly input: Record<string, unknown>; // Tool-specific input data
+  readonly timestamp: Date; // When the request was created
+  readonly timeoutMs: number | undefined; // Configured timeout
+  readonly responded: boolean; // Whether already responded
+
+  respond(result: Record<string, unknown>): void; // Provide response
+  skip(reason?: string): void; // Skip without response
+}
+```
+
+### Skipping and Timeouts
+
+```typescript
+drone.on("tool:input", (event) => {
+  // Skip the input request
+  event.skip("User cancelled");
+});
+
+// With timeout configured, input auto-rejects after timeout expires
+const drone = await colony.hatch({
+  cwd: "/project",
+  inputTimeoutMs: 30000, // Auto-reject after 30 seconds
+});
+```
+
+### Built-in Tools
+
+| Tool              | Description                              | Input Format                                                       |
+| ----------------- | ---------------------------------------- | ------------------------------------------------------------------ |
+| `AskUserQuestion` | Asks user questions with multiple choice | `{ questions: Array<{ question, header, options, multiSelect }> }` |
+
+### History Tracking
+
+Interactive tool inputs are tracked in the history store with status:
+
+```typescript
+type ToolInputStatus = "pending" | "responded" | "skipped" | "timeout";
+
+interface ToolInputItem {
+  type: "tool_input";
+  id: string;
+  droneId: string;
+  toolId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  status: ToolInputStatus;
+  result?: unknown; // Response data if responded
+  durationMs?: number; // Time until response/skip/timeout
+  timestamp: Date;
+}
+```
+
 ## Events
 
 ### Drone Events
 
-| Event             | Payload            | Description                   |
-| ----------------- | ------------------ | ----------------------------- |
-| `message`         | `AssistantMessage` | Complete message from the LLM |
-| `message:partial` | `string`           | Streaming message chunk       |
-| `tool:start`      | `ToolStartEvent`   | Tool execution started        |
-| `tool:end`        | `ToolEndEvent`     | Tool execution completed      |
-| `status`          | `DroneStatus`      | Status changed                |
-| `complete`        | `CompleteEvent`    | Operation completed           |
-| `error`           | `Error`            | Error occurred                |
+| Event             | Payload            | Description                          |
+| ----------------- | ------------------ | ------------------------------------ |
+| `message`         | `AssistantMessage` | Complete message from the LLM        |
+| `message:partial` | `string`           | Streaming message chunk              |
+| `tool:start`      | `ToolStartEvent`   | Tool execution started               |
+| `tool:end`        | `ToolEndEvent`     | Tool execution completed             |
+| `tool:input`      | `ToolInputEvent`   | Interactive tool requires user input |
+| `status`          | `DroneStatus`      | Status changed                       |
+| `complete`        | `CompleteEvent`    | Operation completed                  |
+| `error`           | `Error`            | Error occurred                       |
 
 ### AIColony Events
 
@@ -304,7 +429,7 @@ class Drone extends EventEmitter {
 ```typescript
 type Model = "sonnet" | "opus" | "haiku";
 type PermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "plan";
-type DroneStatus = "idle" | "thinking" | "tool_running" | "error";
+type DroneStatus = "idle" | "thinking" | "tool_running" | "awaiting_input" | "error";
 
 interface AssistantMessage {
   id: string;
@@ -330,6 +455,22 @@ interface ToolEndEvent {
   timestamp: Date;
 }
 
+interface ToolInputEvent {
+  readonly id: string;
+  readonly toolId: string;
+  readonly tool: string;
+  readonly input: Record<string, unknown>;
+  readonly timestamp: Date;
+  readonly timeoutMs: number | undefined;
+  readonly responded: boolean;
+  respond(result: Record<string, unknown>): void;
+  skip(reason?: string): void;
+}
+
+type ToolInputHandler = (
+  event: ToolInputEvent
+) => Promise<Record<string, unknown>> | Record<string, unknown> | undefined;
+
 interface CompleteEvent {
   success: boolean;
   usage: {
@@ -344,8 +485,9 @@ interface CompleteEvent {
 ### History Types
 
 ```typescript
-type HistoryItemType = "user" | "assistant" | "tool";
+type HistoryItemType = "user" | "assistant" | "tool" | "tool_input";
 type ToolExecutionStatus = "running" | "success" | "error";
+type ToolInputStatus = "pending" | "responded" | "skipped" | "timeout";
 
 interface UserMessageItem {
   type: "user";
@@ -375,7 +517,20 @@ interface ToolExecutionItem {
   timestamp: Date;
 }
 
-type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem;
+interface ToolInputItem {
+  type: "tool_input";
+  id: string;
+  droneId: string;
+  toolId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  status: ToolInputStatus;
+  result?: unknown;
+  durationMs?: number;
+  timestamp: Date;
+}
+
+type HistoryItem = UserMessageItem | AssistantMessageItem | ToolExecutionItem | ToolInputItem;
 
 interface GetHistoryOptions {
   types?: HistoryItemType[];
