@@ -108,3 +108,203 @@ body {
 .animate-blink {
   animation: blink 1s step-end infinite;
 }
+
+/* Markdown content styling (Streamdown) */
+.markdown-content {
+  line-height: 1.6;
+}
+
+.markdown-content > div {
+  display: contents;
+}
+
+/* Headings */
+.prose-cyberpunk [data-streamdown="heading-1"] {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--color-neon-cyan);
+  margin: 1rem 0 0.5rem 0;
+  text-shadow: 0 0 10px oklch(from var(--color-neon-cyan) l c h / 0.4);
+}
+
+.prose-cyberpunk [data-streamdown="heading-2"] {
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--color-neon-magenta);
+  margin: 0.875rem 0 0.5rem 0;
+  text-shadow: 0 0 8px oklch(from var(--color-neon-magenta) l c h / 0.3);
+}
+
+.prose-cyberpunk [data-streamdown="heading-3"] {
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--color-neon-purple);
+  margin: 0.75rem 0 0.375rem 0;
+}
+
+.prose-cyberpunk [data-streamdown="heading-4"],
+.prose-cyberpunk [data-streamdown="heading-5"],
+.prose-cyberpunk [data-streamdown="heading-6"] {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  margin: 0.5rem 0 0.25rem 0;
+}
+
+/* Paragraphs */
+.prose-cyberpunk p {
+  margin: 0.5rem 0;
+}
+
+.prose-cyberpunk p:first-child {
+  margin-top: 0;
+}
+
+.prose-cyberpunk p:last-child {
+  margin-bottom: 0;
+}
+
+/* Links */
+.prose-cyberpunk [data-streamdown="link"] {
+  color: var(--color-neon-cyan);
+  text-decoration: none;
+  border-bottom: 1px solid oklch(from var(--color-neon-cyan) l c h / 0.4);
+  transition: all 0.2s ease;
+}
+
+.prose-cyberpunk [data-streamdown="link"]:hover {
+  border-bottom-color: var(--color-neon-cyan);
+  text-shadow: 0 0 8px oklch(from var(--color-neon-cyan) l c h / 0.5);
+}
+
+/* Strong and emphasis */
+.prose-cyberpunk [data-streamdown="strong"] {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.prose-cyberpunk em {
+  font-style: italic;
+  color: var(--color-text-secondary);
+}
+
+/* Inline code */
+.prose-cyberpunk [data-streamdown="inline-code"] {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  background-color: var(--color-bg-elevated);
+  color: var(--color-neon-green);
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--color-border);
+}
+
+/* Code blocks */
+.prose-cyberpunk [data-streamdown="code-block"] {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  background-color: var(--color-bg-dark);
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  margin: 0.75rem 0;
+  overflow: hidden;
+}
+
+.prose-cyberpunk [data-streamdown="code-block"] pre {
+  margin: 0;
+  padding: 1rem;
+  overflow-x: auto;
+}
+
+.prose-cyberpunk [data-streamdown="code-block"] code {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* Lists */
+.prose-cyberpunk [data-streamdown="unordered-list"] {
+  list-style: none;
+  padding-left: 1.25rem;
+  margin: 0.5rem 0;
+}
+
+.prose-cyberpunk [data-streamdown="ordered-list"] {
+  list-style: decimal;
+  padding-left: 1.5rem;
+  margin: 0.5rem 0;
+}
+
+.prose-cyberpunk [data-streamdown="list-item"] {
+  position: relative;
+  margin: 0.25rem 0;
+  padding-left: 0.25rem;
+}
+
+.prose-cyberpunk [data-streamdown="unordered-list"] > [data-streamdown="list-item"]::before {
+  content: "▸";
+  position: absolute;
+  left: -1rem;
+  color: var(--color-neon-cyan);
+}
+
+/* Blockquotes */
+.prose-cyberpunk [data-streamdown="blockquote"] {
+  border-left: 3px solid var(--color-neon-magenta);
+  background-color: oklch(from var(--color-neon-magenta) l c h / 0.05);
+  padding: 0.5rem 1rem;
+  margin: 0.75rem 0;
+  border-radius: 0 0.25rem 0.25rem 0;
+  font-style: italic;
+  color: var(--color-text-secondary);
+}
+
+/* Horizontal rule */
+.prose-cyberpunk [data-streamdown="horizontal-rule"] {
+  border: none;
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--color-neon-cyan),
+    var(--color-neon-magenta),
+    transparent
+  );
+  margin: 1rem 0;
+}
+
+/* Tables */
+.prose-cyberpunk [data-streamdown="table-wrapper"] {
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+
+.prose-cyberpunk [data-streamdown="table"] {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.prose-cyberpunk [data-streamdown="table-header"] {
+  background-color: var(--color-bg-elevated);
+}
+
+.prose-cyberpunk [data-streamdown="table-header-cell"] {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font-weight: 600;
+  color: var(--color-neon-cyan);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.prose-cyberpunk [data-streamdown="table-row"]:nth-child(even) {
+  background-color: oklch(from var(--color-bg-surface) l c h / 0.5);
+}
+
+.prose-cyberpunk [data-streamdown="table-cell"] {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--color-border);
+}

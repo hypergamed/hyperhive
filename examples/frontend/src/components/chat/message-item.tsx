@@ -2,6 +2,7 @@ import type { ChatMessage } from "../../api/types";
 import { ToolList } from "../tools/tool-list";
 import { formatTime } from "../../utils/format";
 import { LoadingDots } from "../ui/spinner";
+import { MarkdownContent } from "./markdown-content";
 
 interface MessageItemProps {
   message: ChatMessage;
@@ -42,8 +43,16 @@ export function MessageItem({ message }: MessageItemProps) {
         </div>
 
         {/* Content */}
-        <div className="text-text-primary whitespace-pre-wrap break-words">
-          {message.content || (message.isStreaming && <LoadingDots />)}
+        <div className="text-text-primary break-words">
+          {message.content ? (
+            isUser ? (
+              <span className="whitespace-pre-wrap">{message.content}</span>
+            ) : (
+              <MarkdownContent content={message.content} isStreaming={message.isStreaming} />
+            )
+          ) : (
+            message.isStreaming && <LoadingDots />
+          )}
         </div>
 
         {/* Tools */}
