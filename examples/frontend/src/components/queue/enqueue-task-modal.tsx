@@ -39,16 +39,19 @@ export function EnqueueTaskModal() {
   // Get selected hive
   const selectedHive = hives.find((h) => h.id === hiveId);
 
-  // Initialize with first hive when hives load
+  // Initialize with first hive when hives load, or reinitialize if current hive no longer exists
   useEffect(() => {
-    if (hives.length > 0 && !hiveId) {
-      const firstHive = hives[0];
-      if (firstHive) {
-        setHiveId(firstHive.id);
-        const firstRepo = firstHive.repositories[0];
-        if (firstRepo) {
-          setRepositoryName(firstRepo.name);
-          setBranch(firstRepo.defaultBranch ?? "");
+    if (hives.length > 0) {
+      const currentHiveExists = hiveId && hives.some((h) => h.id === hiveId);
+      if (!currentHiveExists) {
+        const firstHive = hives[0];
+        if (firstHive) {
+          setHiveId(firstHive.id);
+          const firstRepo = firstHive.repositories[0];
+          if (firstRepo) {
+            setRepositoryName(firstRepo.name);
+            setBranch(firstRepo.defaultBranch ?? "");
+          }
         }
       }
     }
@@ -66,6 +69,8 @@ export function EnqueueTaskModal() {
   }, [selectedHive]);
 
   const resetForm = () => {
+    setHiveId("");
+    setRepositoryName("");
     setPrompt("");
     setPriority(3);
     setBranch("");

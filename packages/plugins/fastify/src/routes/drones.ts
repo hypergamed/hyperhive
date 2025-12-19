@@ -113,6 +113,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           metadata: drone.metadata,
           hiveId: drone.hiveId,
           worktreeId: drone.worktreeId,
+          prompt: drone.prompt,
         };
 
         return await reply.code(201).send(response);
@@ -196,6 +197,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         metadata: drone.metadata,
         hiveId: drone.hiveId,
         worktreeId: drone.worktreeId,
+        prompt: drone.prompt,
       };
 
       return response;

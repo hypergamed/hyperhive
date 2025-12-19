@@ -53,6 +53,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   readonly metadata: Record<string, unknown>;
   readonly hiveId: string | undefined;
   readonly worktreeId: string | undefined;
+  readonly prompt: string | undefined;
 
   private _sessionId: string | undefined;
   private _status: DroneStatus = "idle";
@@ -86,6 +87,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     this.metadata = config.metadata ?? {};
     this.hiveId = config.hiveId;
     this.worktreeId = config.worktreeId;
+    this.prompt = config.prompt;
     this._createdAt = new Date();
     this._historyStore = historyStore;
 
@@ -116,6 +118,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       inputTimeoutMs: config.inputTimeoutMs ?? defaults?.inputTimeoutMs,
       hiveId: config.hiveId,
       worktreeId: config.worktreeId,
+      prompt: config.prompt,
     };
   }
 

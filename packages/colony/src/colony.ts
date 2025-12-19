@@ -276,7 +276,9 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
       // Process next queued task if applicable
       if (hiveId && repositoryName) {
-        void this.processNextQueuedTask(hiveId, repositoryName);
+        this.processNextQueuedTask(hiveId, repositoryName).catch((error: unknown) => {
+          this.emit("error", error instanceof Error ? error : new Error(String(error)));
+        });
       }
     }
   }
@@ -296,6 +298,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       metadata: drone.metadata,
       hiveId: drone.hiveId,
       worktreeId: drone.worktreeId,
+      prompt: drone.prompt,
     }));
   }
 
@@ -506,8 +509,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       worktreeId: worktree.id,
     });
 
-    // Assign drone to worktree
-    this._hiveManager.assignDroneToWorktree(drone.id, worktree.id);
+    // Assign drone to worktree (worktreeId first, then droneId)
+    this._hiveManager.assignDroneToWorktree(worktree.id, drone.id);
 
     return drone;
   }
@@ -517,7 +520,30 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   // ============================================
 
   /**
+   * Checks if there's an active drone working in a hive/repository combination.
+   * Used to determine if a new task can be processed immediately.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns true if there's already a drone working in this hive/repo
+   */
+  private hasActiveDroneForRepo(hiveId: string, repositoryName: string): boolean {
+    for (const drone of this._drones.values()) {
+      if (drone.hiveId === hiveId && drone.worktreeId) {
+        const worktree = this._hiveManager.getWorktree(drone.worktreeId);
+        if (worktree?.repositoryName === repositoryName) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Enqueues a task for later execution.
+   *
+   * If no drone is currently working in the task's hive/repository,
+   * the task will be processed immediately.
    *
    * @param config - Queued task configuration
    * @returns The task ID
@@ -538,7 +564,23 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     if (!this._taskQueue) {
       throw new Error("Task queue is not enabled");
     }
-    return this._taskQueue.enqueue(config);
+
+    const taskId = await this._taskQueue.enqueue(config);
+
+    // Try to process immediately if there's no active drone for this hive/repo
+    // Use setImmediate to defer processing until after the current call stack completes
+    // This ensures the task is returned to the caller before being dequeued for processing
+    if (!this.hasActiveDroneForRepo(config.hiveId, config.repositoryName)) {
+      setImmediate(() => {
+        this.processNextQueuedTask(config.hiveId, config.repositoryName).catch((error: unknown) => {
+          // Errors during task processing should already be handled by processNextQueuedTask
+          // This catch is a safety net for any unexpected errors
+          this.emit("error", error instanceof Error ? error : new Error(String(error)));
+        });
+      });
+    }
+
+    return taskId;
   }
 
   /**
@@ -583,17 +625,25 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       return undefined;
     }
 
-    const task = await this._taskQueue.dequeue(hiveId, repositoryName);
+    // Use peek to get the next pending task without removing it
+    const task = await this._taskQueue.peek(hiveId, repositoryName);
     if (!task) {
       return undefined;
     }
 
     try {
-      // Mark task as processing
-      await this._taskQueue.markProcessing(task.id);
+      // Mark task as processing - this claims the task and prevents other processors from taking it
+      const marked = await this._taskQueue.markProcessing(task.id);
+      if (!marked) {
+        // Task was already claimed by another processor
+        return undefined;
+      }
 
-      // Hatch drone for this task
-      const drone = await this._hatchInHive(task.hiveId, task.worktreeConfig, task.droneConfig);
+      // Hatch drone for this task, including the prompt so it's stored on the drone
+      const drone = await this._hatchInHive(task.hiveId, task.worktreeConfig, {
+        ...task.droneConfig,
+        prompt: task.prompt,
+      });
 
       // Start the task
       void drone

@@ -300,6 +300,12 @@ export interface DroneConfig {
    * Should be provided when creating a drone that works within a hive's worktree.
    */
   worktreeId?: string | undefined;
+
+  /**
+   * Initial prompt/task for this drone.
+   * When hatched from a task queue, this contains the task prompt.
+   */
+  prompt?: string | undefined;
 }
 
 /**
@@ -322,6 +328,7 @@ export interface ResolvedDroneConfig {
   inputTimeoutMs: number | undefined;
   hiveId: string | undefined;
   worktreeId: string | undefined;
+  prompt: string | undefined;
 }
 
 /**
@@ -557,6 +564,12 @@ export interface DroneInfo {
    * Worktree ID if drone is using a worktree.
    */
   worktreeId: string | undefined;
+
+  /**
+   * Initial prompt/task for this drone.
+   * When hatched from a task queue, this contains the task prompt.
+   */
+  prompt: string | undefined;
 }
 
 /**

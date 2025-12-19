@@ -1,10 +1,61 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from "vitest";
 import { AIColony } from "../src/colony";
 import { Drone } from "../src/drone";
 import {
   setGlobalSdkQuery,
   createMockSdkQuery,
 } from "../src/sdk-adapters/claude-agent-sdk-adapter";
+import type { WorktreeManager, Worktree, WorktreeConfig } from "../src/hive/types";
+
+interface MockWorktreeManager {
+  manager: WorktreeManager;
+  createMock: Mock;
+  removeMock: Mock;
+  listMock: Mock;
+  existsMock: Mock;
+}
+
+/**
+ * Creates a mock WorktreeManager for testing queue integration.
+ * Returns both the manager and individual mock functions for assertion.
+ */
+function createMockWorktreeManager(): MockWorktreeManager {
+  let worktreeCounter = 0;
+
+  const createMock = vi
+    .fn()
+    .mockImplementation(
+      (hiveId: string, _repoPath: string, baseDir: string, config: WorktreeConfig) => {
+        worktreeCounter++;
+        const worktree: Worktree = {
+          id: `wt_${String(worktreeCounter)}`,
+          hiveId,
+          repositoryName: config.repositoryName,
+          path: `${baseDir}/${config.repositoryName}-${config.suffix ?? `auto-${String(worktreeCounter)}`}`,
+          branch: config.newBranch ?? config.branch ?? "main",
+          status: "ready",
+          createdAt: new Date(),
+        };
+        return Promise.resolve({ success: true, worktree });
+      }
+    );
+  const removeMock = vi.fn().mockResolvedValue({ success: true });
+  const listMock = vi.fn().mockResolvedValue([]);
+  const existsMock = vi.fn().mockResolvedValue(false);
+
+  return {
+    manager: {
+      create: createMock,
+      remove: removeMock,
+      list: listMock,
+      exists: existsMock,
+    },
+    createMock,
+    removeMock,
+    listMock,
+    existsMock,
+  };
+}
 
 describe("AIColony", () => {
   beforeEach(() => {
@@ -256,5 +307,147 @@ describe("AIColony", () => {
     await drone.buzz("Hello");
     drones = colony.listDrones();
     expect(drones[0]?.sessionId).toBe("test-session-123");
+  });
+
+  describe("Task Queue Integration", () => {
+    it("should process task immediately when no active drone for hive/repo", async () => {
+      const { manager, createMock } = createMockWorktreeManager();
+      const colony = new AIColony({
+        worktreeManager: manager,
+      });
+
+      // Register a hive
+      colony.registerHive({
+        id: "test-hive",
+        name: "Test Hive",
+        repositories: [{ name: "main", path: "/code/project" }],
+      });
+
+      // Verify no drones initially
+      expect(colony.listDrones()).toHaveLength(0);
+
+      // Enqueue a task - should start processing immediately
+      const taskId = await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/test" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Do something",
+      });
+
+      expect(taskId).toBeDefined();
+
+      // Give async processing time to start
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Drone should have been created
+      const drones = colony.listDrones();
+      expect(drones).toHaveLength(1);
+      expect(drones[0]?.hiveId).toBe("test-hive");
+
+      // Worktree should have been created
+      expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("should queue task when drone is already active for hive/repo", async () => {
+      const { manager } = createMockWorktreeManager();
+      const colony = new AIColony({
+        worktreeManager: manager,
+      });
+
+      // Register a hive
+      colony.registerHive({
+        id: "test-hive",
+        name: "Test Hive",
+        repositories: [{ name: "main", path: "/code/project" }],
+      });
+
+      // Enqueue first task - should start immediately
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/first" },
+        droneConfig: { model: "sonnet" },
+        prompt: "First task",
+      });
+
+      // Give async processing time to start
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // First drone should be created
+      expect(colony.listDrones()).toHaveLength(1);
+
+      // Enqueue second task - should NOT start immediately (drone already active)
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/second" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Second task",
+      });
+
+      // Give async processing time
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Still only one drone
+      expect(colony.listDrones()).toHaveLength(1);
+
+      // Second task should still be pending in queue
+      const tasks = await colony.getQueuedTasks();
+      const pendingTasks = tasks.filter((t) => t.status === "pending");
+      expect(pendingTasks).toHaveLength(1);
+      expect(pendingTasks[0]?.prompt).toBe("Second task");
+    });
+
+    it("should process next task when previous drone is retired", async () => {
+      const { manager } = createMockWorktreeManager();
+      const colony = new AIColony({
+        worktreeManager: manager,
+      });
+
+      // Register a hive
+      colony.registerHive({
+        id: "test-hive",
+        name: "Test Hive",
+        repositories: [{ name: "main", path: "/code/project" }],
+      });
+
+      // Enqueue two tasks
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/first" },
+        droneConfig: { model: "sonnet" },
+        prompt: "First task",
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/second" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Second task",
+      });
+
+      // First drone should be active
+      let drones = colony.listDrones();
+      expect(drones).toHaveLength(1);
+      const firstDroneId = drones[0]?.id;
+
+      // Retire the first drone
+      if (firstDroneId) {
+        colony.retire(firstDroneId);
+      }
+
+      // Give async processing time
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Second drone should now be created
+      drones = colony.listDrones();
+      expect(drones).toHaveLength(1);
+      expect(drones[0]?.id).not.toBe(firstDroneId);
+    });
   });
 });

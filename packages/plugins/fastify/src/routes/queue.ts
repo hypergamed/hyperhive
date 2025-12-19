@@ -180,7 +180,10 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
       // Verify hive exists
       const hive = colony.getHive(request.body.hiveId);
       if (!hive) {
-        return reply.code(404).send({ error: "Hive not found" });
+        return reply.code(404).send({
+          error: `Hive not found: ${request.body.hiveId}`,
+          code: "HIVE_NOT_FOUND",
+        });
       }
 
       try {
