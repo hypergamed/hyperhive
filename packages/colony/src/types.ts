@@ -2,6 +2,7 @@ import { EventEmitter } from "events";
 import type { HistoryStore } from "./history/types";
 import type { WorktreeManager, Hive, WorktreeInfo } from "./hive/types";
 import type { TaskQueue, QueuedTask } from "./queue/types";
+import type { CellInfo, CellConfig } from "./cell/types";
 
 /**
  * Event map type - maps event names to their argument tuples.
@@ -45,8 +46,20 @@ export type PermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "
 
 /**
  * Drone status states.
+ * - idle: Drone is ready and waiting for prompts
+ * - thinking: Drone is processing/thinking
+ * - tool_running: Drone is executing a tool
+ * - awaiting_input: Drone is waiting for user input
+ * - error: Drone encountered an error
+ * - retired: Drone session has ended (v2)
  */
-export type DroneStatus = "idle" | "thinking" | "tool_running" | "awaiting_input" | "error";
+export type DroneStatus =
+  | "idle"
+  | "thinking"
+  | "tool_running"
+  | "awaiting_input"
+  | "error"
+  | "retired";
 
 /**
  * MCP server configuration for custom tools.
@@ -291,15 +304,21 @@ export interface DroneConfig {
 
   /**
    * ID of the hive this drone is associated with.
-   * Should be provided when creating a drone that works within a hive's worktree.
+   * REQUIRED in v2 architecture.
    */
   hiveId?: string | undefined;
 
   /**
    * ID of the worktree this drone is using.
-   * Should be provided when creating a drone that works within a hive's worktree.
+   * @deprecated Use cellId instead in v2 architecture.
    */
   worktreeId?: string | undefined;
+
+  /**
+   * ID of the cell this drone is working in.
+   * REQUIRED in v2 architecture - drones must operate within a cell.
+   */
+  cellId?: string | undefined;
 
   /**
    * Initial prompt/task for this drone.
@@ -327,7 +346,9 @@ export interface ResolvedDroneConfig {
   onToolInput: ToolInputHandler | undefined;
   inputTimeoutMs: number | undefined;
   hiveId: string | undefined;
+  /** @deprecated Use cellId instead */
   worktreeId: string | undefined;
+  cellId: string | undefined;
   prompt: string | undefined;
 }
 
@@ -562,8 +583,14 @@ export interface DroneInfo {
 
   /**
    * Worktree ID if drone is using a worktree.
+   * @deprecated Use cellId instead.
    */
   worktreeId: string | undefined;
+
+  /**
+   * Cell ID if drone is working in a cell.
+   */
+  cellId: string | undefined;
 
   /**
    * Initial prompt/task for this drone.
@@ -592,8 +619,14 @@ export interface ColonyEvents {
   "drone:retired": [droneId: string];
   "hive:registered": [hive: Hive];
   "hive:removed": [hiveId: string];
+  /** @deprecated Use cell:added instead */
   "worktree:created": [worktree: WorktreeInfo];
+  /** @deprecated Use cell:removed instead */
   "worktree:removed": [worktreeId: string, hiveId: string];
+  /** Cell added to a hive (v2) */
+  "cell:added": [cell: CellInfo, hiveId: string];
+  /** Cell removed from a hive (v2) */
+  "cell:removed": [cellId: string, hiveId: string];
   "task:queued": [task: QueuedTask];
   "task:dequeued": [taskId: string, hiveId: string];
   error: [error: Error, drone?: DroneInstance];
@@ -646,6 +679,11 @@ export interface DroneEvents {
   error: [error: Error];
 
   /**
+   * Emitted when the drone is retired (v2 architecture).
+   */
+  retired: [];
+
+  /**
    * Index signature to satisfy EventMap constraint.
    */
   [key: string]: unknown[];
@@ -661,3 +699,186 @@ export interface MessageContext {
   getCurrentMessageId: () => string | undefined;
   setCurrentMessageId: (id: string) => void;
 }
+
+// =============================================================================
+// V2 Architecture Types
+// =============================================================================
+
+/**
+ * Configuration for spawning a drone in v2 architecture.
+ * Drones must be spawned within a hive and attached to a cell.
+ */
+export interface DroneSpawnConfig {
+  /**
+   * ID of the cell to spawn the drone in.
+   * REQUIRED - drones must operate within a cell.
+   */
+  cellId: string;
+
+  /**
+   * Model tier to use.
+   */
+  model?: Model;
+
+  /**
+   * System prompt for the drone.
+   */
+  systemPrompt?: string;
+
+  /**
+   * Available tools for this drone.
+   */
+  tools?: string[];
+
+  /**
+   * Permission mode for tool execution.
+   */
+  permissionMode?: PermissionMode;
+
+  /**
+   * Maximum thinking tokens for extended thinking.
+   */
+  maxThinkingTokens?: number;
+
+  /**
+   * Custom agents for this drone.
+   */
+  agents?: Record<string, AgentDefinition>;
+
+  /**
+   * MCP servers for custom tools.
+   */
+  mcpServers?: Record<string, McpServerConfig>;
+
+  /**
+   * Custom metadata.
+   */
+  metadata?: Record<string, unknown>;
+
+  /**
+   * Tools that require user input.
+   */
+  interactiveTools?: string[];
+
+  /**
+   * Handler for interactive tool input.
+   */
+  onToolInput?: ToolInputHandler;
+
+  /**
+   * Timeout for interactive tool input.
+   */
+  inputTimeoutMs?: number;
+}
+
+/**
+ * Result of a buzz() call.
+ */
+export interface BuzzResult {
+  /**
+   * Whether the buzz completed successfully.
+   */
+  success: boolean;
+
+  /**
+   * Messages from the conversation.
+   */
+  messages: AssistantMessage[];
+
+  /**
+   * Token usage information.
+   */
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+  };
+
+  /**
+   * Duration in milliseconds.
+   */
+  durationMs: number;
+
+  /**
+   * Timestamp when buzz completed.
+   */
+  timestamp: Date;
+}
+
+/**
+ * Cleanup policy for cells.
+ */
+export type CellCleanupPolicy =
+  | "auto" // Cleanup when drone retires
+  | "manual" // Never auto-cleanup
+  | "on-success" // Only cleanup if drone succeeded
+  | "on-error"; // Only cleanup if drone failed
+
+/**
+ * Configuration for creating a hive in v2 architecture.
+ */
+export interface HiveConfigV2 {
+  /**
+   * Human-readable name for the hive.
+   */
+  name: string;
+
+  /**
+   * Repositories included in this hive.
+   */
+  repositories: {
+    name: string;
+    path?: string;
+    url?: string;
+    defaultBranch?: string;
+  }[];
+
+  /**
+   * Cleanup policy for cells.
+   * @default "auto"
+   */
+  cleanupPolicy?: CellCleanupPolicy;
+
+  /**
+   * Base directory for git worktree cells.
+   */
+  worktreeBaseDir?: string;
+
+  /**
+   * Custom metadata.
+   */
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Configuration for enqueueing a task in v2 architecture.
+ */
+export interface TaskConfigV2 {
+  /**
+   * Cell configuration for creating the execution environment.
+   */
+  cellConfig: CellConfig;
+
+  /**
+   * Drone configuration.
+   */
+  droneConfig?: Partial<DroneSpawnConfig>;
+
+  /**
+   * The prompt to send to the drone.
+   */
+  prompt: string;
+
+  /**
+   * Task priority (higher = more important).
+   * @default 0
+   */
+  priority?: number;
+
+  /**
+   * Custom metadata.
+   */
+  metadata?: Record<string, unknown>;
+}
+
+// Re-export cell types for convenience
+export type { Cell, CellInfo, CellConfig, CellType, CellStatus } from "./cell/types";

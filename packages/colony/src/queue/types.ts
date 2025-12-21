@@ -1,5 +1,6 @@
-import type { DroneConfig } from "../types";
+import type { DroneConfig, DroneSpawnConfig } from "../types";
 import type { WorktreeConfig } from "../hive/types";
+import type { CellConfig } from "../cell/types";
 
 /**
  * Priority level for queued tasks.
@@ -270,4 +271,96 @@ export interface TaskQueueEvents {
   "task:failed": [taskId: string, error: Error];
   "task:cancelled": [taskId: string];
   [key: string]: unknown[];
+}
+
+// =============================================================================
+// V2 Architecture Types
+// =============================================================================
+
+/**
+ * A task waiting in the queue (v2 architecture).
+ * Uses CellConfig instead of WorktreeConfig for cell-based execution.
+ */
+export interface QueuedTaskV2 {
+  /**
+   * Unique task ID.
+   */
+  readonly id: string;
+
+  /**
+   * ID of the hive this task is for.
+   */
+  readonly hiveId: string;
+
+  /**
+   * Cell configuration for creating the execution environment.
+   */
+  readonly cellConfig: CellConfig;
+
+  /**
+   * Drone configuration (without cwd, hiveId, cellId - those are set automatically).
+   */
+  readonly droneConfig: Omit<DroneSpawnConfig, "cellId">;
+
+  /**
+   * The prompt to send to the drone.
+   */
+  readonly prompt: string;
+
+  /**
+   * Task priority (higher = more important).
+   * @default 0
+   */
+  readonly priority: TaskPriority;
+
+  /**
+   * Current status of the task.
+   */
+  readonly status: QueuedTaskStatus;
+
+  /**
+   * When this task was queued.
+   */
+  readonly createdAt: Date;
+
+  /**
+   * Custom metadata for the task.
+   */
+  readonly metadata?: Record<string, unknown>;
+}
+
+/**
+ * Configuration for creating a queued task (v2 architecture).
+ */
+export interface QueuedTaskConfigV2 {
+  /**
+   * ID of the hive this task is for.
+   */
+  hiveId: string;
+
+  /**
+   * Cell configuration for creating the execution environment.
+   */
+  cellConfig: CellConfig;
+
+  /**
+   * Drone configuration.
+   */
+  droneConfig?: Partial<DroneSpawnConfig>;
+
+  /**
+   * The prompt to send to the drone.
+   */
+  prompt: string;
+
+  /**
+   * Task priority.
+   * @default 0
+   */
+  priority?: TaskPriority;
+
+  /**
+   * Custom metadata.
+   */
+  metadata?: Record<string, unknown>;
 }

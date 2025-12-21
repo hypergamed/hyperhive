@@ -52,7 +52,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   readonly cwd: string;
   readonly metadata: Record<string, unknown>;
   readonly hiveId: string | undefined;
+  /** @deprecated Use cellId instead */
   readonly worktreeId: string | undefined;
+  readonly cellId: string | undefined;
   readonly prompt: string | undefined;
 
   private _sessionId: string | undefined;
@@ -86,7 +88,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     this.cwd = config.cwd;
     this.metadata = config.metadata ?? {};
     this.hiveId = config.hiveId;
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
     this.worktreeId = config.worktreeId;
+    this.cellId = config.cellId;
     this.prompt = config.prompt;
     this._createdAt = new Date();
     this._historyStore = historyStore;
@@ -117,7 +121,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       onToolInput: config.onToolInput,
       inputTimeoutMs: config.inputTimeoutMs ?? defaults?.inputTimeoutMs,
       hiveId: config.hiveId,
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
       worktreeId: config.worktreeId,
+      cellId: config.cellId,
       prompt: config.prompt,
     };
   }
@@ -343,9 +349,13 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    * Sends a prompt to Claude for processing (buzz).
    *
    * @param prompt - The prompt to send
-   * @throws {Error} If the drone is not idle
+   * @throws {Error} If the drone is not idle or is retired
    */
   async buzz(prompt: string): Promise<void> {
+    if (this._status === "retired") {
+      throw new Error("Cannot buzz a retired Drone");
+    }
+
     if (this._status !== "idle") {
       throw new Error(`Cannot buzz while Drone is ${this._status}`);
     }
@@ -474,7 +484,13 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
       // Only handle success case here - error case already handled in catch
       if (success) {
-        this.setStatus("idle");
+        // Don't change status if drone was retired during buzz
+        // Cast through unknown to avoid TypeScript control flow narrowing
+        // (retire() can change _status from another call context)
+        const currentStatus = this._status as unknown as DroneStatus;
+        if (currentStatus !== "retired") {
+          this.setStatus("idle");
+        }
 
         // Emit complete event for successful case
         const completeEvent: CompleteEvent = {
@@ -743,14 +759,39 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
   /**
    * Retires this Drone and cleans up resources.
+   * Once retired, the drone cannot accept new buzz() calls.
+   * This operation is idempotent - calling multiple times is safe.
    */
   retire(): void {
+    // If already retired, this is a no-op (idempotent)
+    if (this._status === "retired") {
+      return;
+    }
+
+    // Interrupt any ongoing operations
     this.interrupt();
+
+    // Clean up interactive input handling
     this.cleanupInputHandling();
+
+    // Set status to retired and emit events
+    this.setStatus("retired");
+    this.emit("retired");
+
+    // Clean up all resources
     this.removeAllListeners();
     this._currentToolStartTime.clear();
     this._currentToolInputs.clear();
     this._currentToolNames.clear();
+  }
+
+  /**
+   * Checks if this Drone is retired.
+   *
+   * @returns true if the drone is retired, false otherwise
+   */
+  isRetired(): boolean {
+    return this._status === "retired";
   }
 
   /**

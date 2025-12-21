@@ -1,0 +1,217 @@
+/**
+ * LocalCell implementation.
+ * A simple cell that uses an existing local directory as the execution environment.
+ */
+import { access, readFile, writeFile } from "fs/promises";
+import { exec } from "child_process";
+import { promisify } from "util";
+import * as path from "path";
+import { glob } from "glob";
+import { BaseCell } from "./base-cell";
+import type { LocalCellConfig, HiveContext, CommandResult, ExecOptions } from "./types";
+
+const execAsync = promisify(exec);
+
+/**
+ * LocalCell - A cell that uses an existing local directory.
+ * This is the simplest cell type with minimal setup/teardown.
+ */
+export class LocalCell extends BaseCell {
+  public override readonly type = "local" as const;
+  private readonly _path: string;
+
+  /**
+   * Create a new LocalCell.
+   *
+   * @param config - LocalCell configuration
+   */
+  constructor(config: LocalCellConfig) {
+    super("local");
+    this._path = config.path;
+  }
+
+  // =========================================================================
+  // Lifecycle Methods
+  // =========================================================================
+
+  /**
+   * Attach this cell to a hive.
+   * For LocalCell, this just verifies the directory exists.
+   *
+   * @param context - Hive context
+   * @throws Error if directory doesn't exist or cell is already attached
+   */
+  public async attach(context: HiveContext): Promise<void> {
+    this.setStatus("creating");
+
+    try {
+      // Verify directory exists
+      await access(this._path);
+
+      this.setHiveId(context.hiveId);
+      this.setStatus("idle");
+    } catch (error) {
+      this.emitError(
+        new Error(`Failed to attach LocalCell: directory ${this._path} does not exist`, {
+          cause: error,
+        })
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Detach this cell from its hive.
+   * For LocalCell, this just resets state (no cleanup needed).
+   *
+   * @throws Error if cell is occupied
+   */
+  public async detach(): Promise<void> {
+    await Promise.resolve(); // LocalCell has no async cleanup operations
+    this.ensureNotOccupied();
+
+    this.setStatus("removing");
+    this.clearHiveId();
+    this.setStatus("pending");
+  }
+
+  // =========================================================================
+  // Operations
+  // =========================================================================
+
+  /**
+   * Get the working directory for this cell.
+   *
+   * @returns The absolute path to the working directory
+   * @throws Error if cell is not attached
+   */
+  public getWorkingDirectory(): string {
+    this.ensureAttached();
+    return this._path;
+  }
+
+  /**
+   * Execute a command in this cell.
+   *
+   * @param cmd - Command to execute
+   * @param options - Execution options
+   * @returns Command execution result
+   * @throws Error if cell is not attached
+   */
+  public async executeCommand(cmd: string, options?: ExecOptions): Promise<CommandResult> {
+    this.ensureAttached();
+
+    const cwd = options?.cwd !== undefined ? path.join(this._path, options.cwd) : this._path;
+    const env = options?.env !== undefined ? { ...process.env, ...options.env } : process.env;
+    const timeout = options?.timeout;
+
+    try {
+      const { stdout, stderr } = await execAsync(cmd, {
+        cwd,
+        env,
+        timeout,
+      });
+
+      return {
+        exitCode: 0,
+        stdout,
+        stderr,
+        success: true,
+      };
+    } catch (error) {
+      // exec throws on non-zero exit codes
+      if (error && typeof error === "object" && "code" in error) {
+        const execError = error as { code?: number; stdout?: string; stderr?: string };
+        return {
+          exitCode: execError.code ?? 1,
+          stdout: execError.stdout ?? "",
+          stderr: execError.stderr ?? "",
+          success: false,
+        };
+      }
+
+      // Other errors (e.g., timeout, spawn failure)
+      throw new Error(`Failed to execute command: ${cmd}`, { cause: error });
+    }
+  }
+
+  /**
+   * Read a file from this cell.
+   *
+   * @param filePath - Relative path to the file
+   * @returns File contents as a string
+   * @throws Error if cell is not attached or file not found
+   */
+  public async readFile(filePath: string): Promise<string> {
+    this.ensureAttached();
+
+    const absolutePath = path.join(this._path, filePath);
+
+    try {
+      return await readFile(absolutePath, "utf-8");
+    } catch (error) {
+      throw new Error(`Failed to read file ${filePath}`, { cause: error });
+    }
+  }
+
+  /**
+   * Write a file to this cell.
+   *
+   * @param filePath - Relative path to the file
+   * @param content - File content
+   * @throws Error if cell is not attached
+   */
+  public async writeFile(filePath: string, content: string): Promise<void> {
+    this.ensureAttached();
+
+    const absolutePath = path.join(this._path, filePath);
+
+    try {
+      await writeFile(absolutePath, content, "utf-8");
+    } catch (error) {
+      throw new Error(`Failed to write file ${filePath}`, { cause: error });
+    }
+  }
+
+  /**
+   * List files matching a glob pattern.
+   *
+   * @param pattern - Glob pattern
+   * @returns Array of relative file paths matching the pattern
+   * @throws Error if cell is not attached
+   */
+  public async listFiles(pattern: string): Promise<string[]> {
+    this.ensureAttached();
+
+    try {
+      return await glob(pattern, {
+        cwd: this._path,
+        nodir: true,
+      });
+    } catch (error) {
+      throw new Error(`Failed to list files with pattern ${pattern}`, {
+        cause: error,
+      });
+    }
+  }
+
+  /**
+   * Check if a file exists.
+   *
+   * @param filePath - Relative path to the file
+   * @returns True if the file exists, false otherwise
+   * @throws Error if cell is not attached
+   */
+  public async fileExists(filePath: string): Promise<boolean> {
+    this.ensureAttached();
+
+    const absolutePath = path.join(this._path, filePath);
+
+    try {
+      await access(absolutePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

@@ -41,6 +41,9 @@ importers:
       '@hyperhive/colony':
         specifier: workspace:*
         version: link:packages/colony
+      glob:
+        specifier: ^13.0.0
+        version: 13.0.0
     devDependencies:
       '@changesets/cli':
         specifier: ^2.27.10
@@ -164,6 +167,9 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: ^0.1.72
         version: 0.1.72(zod@4.2.1)
+      glob:
+        specifier: ^13.0.0
+        version: 13.0.0
     devDependencies:
       '@hyperhive/config-eslint':
         specifier: workspace:*
@@ -2319,6 +2325,10 @@ packages:
     resolution: {integrity: sha512-vuNwKSaKiqm7g0THUBu2x7ckSs3XJLXE+2ssL7/MfTGPLLcrJQ/4Uq1CjPTtO5cCIiRxqvN6Twy1qOwhL0Xjcw==}
     engines: {node: 20 || >=22}
     hasBin: true
+
+  glob@13.0.0:
+    resolution: {integrity: sha512-tvZgpqk6fz4BaNZ66ZsRaZnbHvP/jG3uKJvAZOwEVUL4RTA5nJeeLYfyN9/VA8NX/V3IBG+hkeuGpKjvELkVhA==}
+    engines: {node: 20 || >=22}
 
   global-directory@4.0.1:
     resolution: {integrity: sha512-wHTUcDUoZ1H5/0iVqEudYW4/kAlN5cZ3j/bXn0Dpbizl9iaUVeWSHqiOjsgk6OW2bkLclbBjzewBz6weQ1zA2Q==}
@@ -6174,6 +6184,12 @@ snapshots:
       minimatch: 10.1.1
       minipass: 7.1.2
       package-json-from-dist: 1.0.1
+      path-scurry: 2.0.1
+
+  glob@13.0.0:
+    dependencies:
+      minimatch: 10.1.1
+      minipass: 7.1.2
       path-scurry: 2.0.1
 
   global-directory@4.0.1:

@@ -8,6 +8,7 @@ export {
   droneRoutesPlugin,
   dronePollingPlugin,
   hiveRoutesPlugin,
+  hiveV2RoutesPlugin,
   queueRoutesPlugin,
 } from "./routes/index.js";
 
@@ -29,6 +30,7 @@ export type {
   PollingPluginOptions,
   WebSocketPluginOptions,
   HiveRoutesPluginOptions,
+  HiveV2RoutesPluginOptions,
   QueueRoutesPluginOptions,
 } from "./types.js";
 
@@ -70,6 +72,14 @@ export type {
   WorktreeInfoResponse,
   HatchInHiveBody,
   HiveIdParams,
+  CreateHiveV2Body,
+  HiveV2InfoResponse,
+  HiveV2IdParams,
+  CellIdParams,
+  AddCellBody,
+  CellInfoResponse,
+  SpawnDroneBody,
+  DroneV2IdParams,
 } from "./types.js";
 
 // Queue API types
@@ -114,7 +124,7 @@ export type {
   // Info types
   DroneInfo,
 
-  // Hive types
+  // Hive types (v1)
   HiveConfig,
   Hive,
   HiveInfo,
@@ -124,6 +134,20 @@ export type {
   WorktreeInfo,
   WorktreeCleanupPolicy,
   WorktreeStatus,
+
+  // Hive types (v2)
+  HiveV2,
+  HiveInfoV2,
+  HiveConfigV2,
+  CellCleanupPolicy,
+  DroneSpawnConfig,
+
+  // Cell types
+  Cell,
+  CellInfo,
+  CellConfig,
+  CellType,
+  CellStatus,
 
   // Queue types
   QueuedTask,

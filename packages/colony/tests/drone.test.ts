@@ -292,6 +292,128 @@ describe("Drone", () => {
     expect(drone.listenerCount("message")).toBe(0);
   });
 
+  describe("retire()", () => {
+    it("should set status to retired", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+
+      expect(drone.status).toBe("idle");
+      expect(drone.isRetired()).toBe(false);
+
+      drone.retire();
+
+      expect(drone.status).toBe("retired");
+      expect(drone.isRetired()).toBe(true);
+    });
+
+    it("should emit status and retired events", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const statusHandler = vi.fn();
+      const retiredHandler = vi.fn();
+
+      drone.on("status", statusHandler);
+      drone.on("retired", retiredHandler);
+
+      drone.retire();
+
+      expect(statusHandler).toHaveBeenCalledWith("retired");
+      expect(retiredHandler).toHaveBeenCalledOnce();
+    });
+
+    it("should throw when buzzing a retired drone", async () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+
+      drone.retire();
+
+      await expect(drone.buzz("Hello")).rejects.toThrow("Cannot buzz a retired Drone");
+    });
+
+    it("should be idempotent (calling twice is safe)", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const statusHandler = vi.fn();
+      const retiredHandler = vi.fn();
+
+      drone.on("status", statusHandler);
+      drone.on("retired", retiredHandler);
+
+      // First retire
+      drone.retire();
+
+      expect(drone.status).toBe("retired");
+      expect(statusHandler).toHaveBeenCalledWith("retired");
+      expect(retiredHandler).toHaveBeenCalledOnce();
+
+      // Second retire should be a no-op
+      drone.retire();
+
+      // Status should still be retired
+      expect(drone.status).toBe("retired");
+      // Events should not have been emitted again (still only once)
+      expect(statusHandler).toHaveBeenCalledTimes(1);
+      expect(retiredHandler).toHaveBeenCalledOnce();
+    });
+
+    it("should interrupt ongoing operations before retiring", async () => {
+      // Create a mock that yields messages with delays
+      const messages = [
+        { type: "system" as const, subtype: "init", session_id: "test-session" },
+        {
+          type: "stream_event" as const,
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello" } },
+        },
+      ];
+
+      setGlobalSdkQuery(async function* () {
+        for (const msg of messages) {
+          yield msg;
+          // Delay to allow retire to happen
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      });
+
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const statusHandler = vi.fn();
+      const retiredHandler = vi.fn();
+
+      drone.on("status", statusHandler);
+      drone.on("retired", retiredHandler);
+
+      // Start buzz
+      const buzzPromise = drone.buzz("Hello");
+
+      // Wait a bit then retire
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      drone.retire();
+
+      // Wait for buzz to complete
+      await buzzPromise;
+
+      // Should have transitioned: thinking -> idle (from interrupt) -> retired
+      expect(statusHandler).toHaveBeenCalledWith("thinking");
+      expect(statusHandler).toHaveBeenCalledWith("idle");
+      expect(statusHandler).toHaveBeenCalledWith("retired");
+      expect(retiredHandler).toHaveBeenCalledOnce();
+      expect(drone.status).toBe("retired");
+      expect(drone.isRetired()).toBe(true);
+    });
+
+    it("should clean up all resources", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const messageHandler = vi.fn();
+      const statusHandler = vi.fn();
+
+      drone.on("message", messageHandler);
+      drone.on("status", statusHandler);
+
+      drone.retire();
+
+      // All listeners should be removed
+      expect(drone.listenerCount("message")).toBe(0);
+      expect(drone.listenerCount("status")).toBe(0);
+      expect(drone.listenerCount("retired")).toBe(0);
+    });
+  });
+
   it("should interrupt operation", () => {
     const drone = new Drone("test-id", { cwd: "/test" });
 

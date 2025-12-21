@@ -1,4 +1,4 @@
-// Types
+// Types (v1)
 export type {
   HiveRepository,
   HiveConfig,
@@ -14,9 +14,15 @@ export type {
   HiveManagerEvents,
 } from "./types";
 
-// Classes
+// Classes (v1)
 export { HiveManager } from "./hive-manager";
 export { DefaultWorktreeManager } from "./worktree-manager";
+
+// Classes (v2)
+export { Hive as HiveV2 } from "./hive";
+
+// Types (v2)
+export type { HiveEvents, HiveInfo as HiveInfoV2, HiveTaskConfig } from "./hive";
 
 // Errors
 export { HiveError, WorktreeError, GitWorktreeError } from "./errors";

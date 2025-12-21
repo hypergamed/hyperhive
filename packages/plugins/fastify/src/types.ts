@@ -19,6 +19,10 @@ import type {
   WorktreeInfo,
   WorktreeCleanupPolicy,
   QueuedTask,
+  HiveInfoV2,
+  CellInfo,
+  CellConfig,
+  CellCleanupPolicy,
 } from "@hyperhive/colony";
 
 // ==================== Core Plugin Options ====================
@@ -639,3 +643,77 @@ export type ServerMessage =
   | { type: "error"; error: string; code?: string }
   | { type: "interrupted" }
   | { type: "pong" };
+
+// ==================== Hive V2 API Types ====================
+
+/**
+ * Options for the hive V2 routes plugin.
+ */
+export type HiveV2RoutesPluginOptions = RoutePluginOptions;
+
+/**
+ * Request body for creating a Hive V2.
+ */
+export interface CreateHiveV2Body {
+  name: string;
+  repositories: {
+    name: string;
+    path?: string;
+    url?: string;
+    defaultBranch?: string;
+  }[];
+  worktreeBaseDir?: string;
+  cleanupPolicy?: CellCleanupPolicy;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * Response for Hive V2 info.
+ */
+export type HiveV2InfoResponse = HiveInfoV2;
+
+/**
+ * Route params for hive V2 ID.
+ */
+export interface HiveV2IdParams {
+  hiveId: string;
+}
+
+/**
+ * Route params for cell ID.
+ */
+export interface CellIdParams extends HiveV2IdParams {
+  cellId: string;
+}
+
+/**
+ * Request body for adding a cell to a hive.
+ */
+export type AddCellBody = CellConfig;
+
+/**
+ * Response for cell info.
+ */
+export type CellInfoResponse = CellInfo;
+
+/**
+ * Request body for spawning a drone in a cell.
+ */
+export interface SpawnDroneBody {
+  cellId: string;
+  model?: Model;
+  systemPrompt?: string;
+  tools?: string[];
+  permissionMode?: PermissionMode;
+  metadata?: Record<string, unknown>;
+  maxThinkingTokens?: number;
+  interactiveTools?: string[];
+  inputTimeoutMs?: number;
+}
+
+/**
+ * Route params for drone ID in V2 context.
+ */
+export interface DroneV2IdParams extends HiveV2IdParams {
+  droneId: string;
+}

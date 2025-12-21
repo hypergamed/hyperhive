@@ -8,6 +8,9 @@ export type {
   TaskQueueInfo,
   TaskQueue,
   TaskQueueEvents,
+  // V2 Architecture
+  QueuedTaskV2,
+  QueuedTaskConfigV2,
 } from "./types";
 
 // Classes

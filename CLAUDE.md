@@ -6,8 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Hyperhive is a provider-agnostic LLM Agent SDK wrapper library. It uses bee-inspired naming conventions:
 
-- **AIColony**: Central controller that manages all drones
-- **Drone**: Autonomous agent (LLM session) that executes tasks
+- **AIColony**: Organization/workspace level controller
+- **Hive**: Project-level manager that coordinates cells and drones
+- **Cell**: Execution environment (git-worktree, ssh, container, local)
+- **Drone**: Autonomous agent (LLM session) that executes tasks in a cell
 - **buzz()**: Method to send prompts to the LLM
 
 ## Common Commands
@@ -58,17 +60,73 @@ Uses pnpm workspaces with Turborepo for build orchestration. Shared dependencies
 
 ## Architecture
 
+### V2 Architecture (Current)
+
+The v2 architecture introduces a hierarchical structure: Colony → Hive → Cell → Drone
+
+```typescript
+// Create colony (organization/workspace level)
+const colony = new AIColony({
+  apiKey: process.env.ANTHROPIC_API_KEY,
+});
+
+// Create hive (project level)
+const hive = colony.createHive({
+  name: "my-project",
+  repositories: [{ name: "main", url: "https://github.com/org/repo" }],
+});
+
+// Create and add cell (execution environment)
+const cell = new GitWorktreeCell({
+  repository: "main",
+  branch: "feature-branch",
+  path: "/workspace/cells/feature-branch",
+});
+await hive.addCell(cell);
+
+// Spawn drone (LLM session)
+const drone = hive.spawnDrone({
+  cellId: cell.id,
+  model: "claude-opus-4",
+});
+
+// Execute tasks
+await drone.buzz("Implement feature X");
+
+// Retire drone when done
+drone.retire();
+```
+
 ### Colony Package (`packages/colony/src/`)
 
-- `colony.ts` - **AIColony** class: main entry point, manages drone lifecycle with `hatch()` (create) and `recall()` (resume session)
-- `drone.ts` - **Drone** class: individual LLM session, processes prompts via `buzz()`, emits events (`message`, `message:partial`, `tool:start`, `tool:end`, `status`, `complete`, `error`)
+- `colony.ts` - **AIColony** class: organization-level controller, creates hives
+- `hive.ts` - **Hive** class: project-level manager, manages cells and spawns drones
+- `cells/` - Cell implementations (GitWorktreeCell, LocalCell, SSHCell, ContainerCell)
+- `drone.ts` - **Drone** class: LLM session bound to a cell, processes prompts via `buzz()`, has `retire()` method
 - `types.ts` - All TypeScript types/interfaces for config, events, and messages
 - `sdk-adapters/claude-agent-sdk-adapter.ts` - Abstraction over Claude Agent SDK with `setGlobalSdkQuery()` for testing
 - `index.ts` - Public exports only
 
 ### Event-Driven API
 
-Drones emit events during LLM interactions:
+**Hive events:**
+
+```typescript
+hive.on("cell:added", ({ cell }) => {
+  /* cell added to hive */
+});
+hive.on("cell:removed", ({ cellId }) => {
+  /* cell removed from hive */
+});
+hive.on("drone:spawned", ({ drone }) => {
+  /* drone spawned */
+});
+hive.on("drone:retired", ({ droneId }) => {
+  /* drone retired */
+});
+```
+
+**Drone events:**
 
 ```typescript
 drone.on("message", (msg) => {
@@ -86,7 +144,14 @@ drone.on("tool:end", ({ id, tool, result, isError, durationMs }) => {
 drone.on("complete", ({ success, usage, durationMs }) => {
   /* buzz finished */
 });
+drone.on("retired", () => {
+  /* drone has been retired */
+});
 ```
+
+### V1 APIs (Deprecated)
+
+The v1 APIs (`colony.registerHive()`, `colony.createWorktree()`, `hive.hatch()`) are deprecated. Use v2 architecture with `colony.createHive()`, cell creation, and `hive.spawnDrone()` instead.
 
 ### Testing
 

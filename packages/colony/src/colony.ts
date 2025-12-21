@@ -7,6 +7,7 @@ import type {
   ColonyHooks,
   AgentDefinition,
   ColonyEvents,
+  HiveConfigV2,
 } from "./types";
 import { createTypedEmitter } from "./types";
 import type { HistoryStore } from "./history/types";
@@ -22,6 +23,7 @@ import type {
 import { HiveManager, DefaultWorktreeManager } from "./hive";
 import type { TaskQueue, QueuedTask, QueuedTaskConfig } from "./queue/types";
 import { InMemoryTaskQueue } from "./queue";
+import { Hive as HiveV2 } from "./hive/hive";
 
 /**
  * Generates a unique drone ID.
@@ -65,6 +67,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   private readonly _historyStore: HistoryStore;
   private readonly _hiveManager: HiveManager;
   private readonly _taskQueue: TaskQueue | null;
+  private readonly _hivesV2 = new Map<string, HiveV2>();
 
   constructor(config?: ColonyConfig) {
     super();
@@ -252,6 +255,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     const drone = this._drones.get(droneId);
     if (drone) {
       const hiveId = drone.hiveId;
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
       const worktreeId = drone.worktreeId;
 
       // Get worktree info before cleanup for queue processing
@@ -297,7 +301,9 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       createdAt: drone.createdAt,
       metadata: drone.metadata,
       hiveId: drone.hiveId,
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
       worktreeId: drone.worktreeId,
+      cellId: drone.cellId,
       prompt: drone.prompt,
     }));
   }
@@ -529,7 +535,9 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    */
   private hasActiveDroneForRepo(hiveId: string, repositoryName: string): boolean {
     for (const drone of this._drones.values()) {
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
       if (drone.hiveId === hiveId && drone.worktreeId) {
+        // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
         const worktree = this._hiveManager.getWorktree(drone.worktreeId);
         if (worktree?.repositoryName === repositoryName) {
           return true;
@@ -669,5 +677,186 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       );
       return undefined;
     }
+  }
+
+  // ============================================
+  // V2 Hive Management Methods
+  // ============================================
+
+  /**
+   * Creates a new HiveV2 instance and registers it with the colony.
+   *
+   * The hive will manage cells and drones using the v2 architecture.
+   * Events from the hive are forwarded to the colony.
+   *
+   * @param config - Hive v2 configuration
+   * @returns The created HiveV2 instance
+   *
+   * @example
+   * ```typescript
+   * const hive = colony.createHive({
+   *   name: 'my-project',
+   *   repositories: [
+   *     { name: 'main', path: '/path/to/repo' }
+   *   ],
+   *   cleanupPolicy: 'auto',
+   * });
+   *
+   * // Add a cell and spawn a drone
+   * const cell = new GitWorktreeCell({ repository: 'main', branch: 'main' });
+   * await hive.addCell(cell);
+   * const drone = hive.spawnDrone({ cellId: cell.id });
+   * ```
+   */
+  createHive(config: HiveConfigV2): HiveV2 {
+    // Build options object conditionally to satisfy exactOptionalPropertyTypes
+    const options: {
+      colonyDefaults?: ColonyDefaults;
+      historyStore?: HistoryStore;
+      taskQueue?: TaskQueue;
+    } = {
+      colonyDefaults: this._defaults,
+      historyStore: this._historyStore,
+    };
+
+    // Only add taskQueue if it's not null
+    if (this._taskQueue !== null) {
+      options.taskQueue = this._taskQueue;
+    }
+
+    const hive = new HiveV2(config, options);
+
+    this._hivesV2.set(hive.id, hive);
+
+    // Forward cell events from hive to colony
+    hive.on("cell:added", (cellInfo) => {
+      this.emit("cell:added", cellInfo, hive.id);
+    });
+
+    hive.on("cell:removed", (cellId) => {
+      this.emit("cell:removed", cellId, hive.id);
+    });
+
+    // Forward drone events from hive to colony
+    // Map hive events to colony events with consistent naming
+    hive.on("drone:spawned", (droneInfo) => {
+      this.emit("drone:hatched", {
+        id: droneInfo.id,
+        sessionId: droneInfo.sessionId,
+        cwd: droneInfo.cwd,
+        status: droneInfo.status,
+        createdAt: droneInfo.createdAt,
+        metadata: droneInfo.metadata,
+      });
+    });
+
+    hive.on("drone:retired", (droneId) => {
+      this.emit("drone:retired", droneId);
+    });
+
+    // Forward task queue events from hive to colony
+    hive.on("task:queued", (task) => {
+      this.emit("task:queued", task);
+    });
+
+    hive.on("task:dequeued", (taskId) => {
+      this.emit("task:dequeued", taskId, hive.id);
+    });
+
+    // Forward error events from hive to colony
+    hive.on("error", (error) => {
+      this.emit("error", error);
+    });
+
+    return hive;
+  }
+
+  /**
+   * Gets a HiveV2 instance by ID.
+   *
+   * @param hiveId - The hive ID
+   * @returns The hive if found, undefined otherwise
+   *
+   * @example
+   * ```typescript
+   * const hive = colony.getHiveV2('hive_123');
+   * if (hive) {
+   *   console.log(`Hive ${hive.name} has ${hive.listCells().length} cells`);
+   * }
+   * ```
+   */
+  getHiveV2(hiveId: string): HiveV2 | undefined {
+    return this._hivesV2.get(hiveId);
+  }
+
+  /**
+   * Lists all HiveV2 instances in this colony.
+   *
+   * @returns Array of HiveV2 instances
+   *
+   * @example
+   * ```typescript
+   * const hives = colony.listHivesV2();
+   * for (const hive of hives) {
+   *   console.log(`${hive.name}: ${hive.listDrones().length} drones`);
+   * }
+   * ```
+   */
+  listHivesV2(): HiveV2[] {
+    return Array.from(this._hivesV2.values());
+  }
+
+  /**
+   * Removes a HiveV2 instance from the colony.
+   *
+   * This will:
+   * 1. Detach all cells in the hive (cleanup their execution environments)
+   * 2. Remove the hive from the colony's tracking
+   * 3. Unsubscribe from hive events
+   *
+   * Note: This does NOT retire drones - they will continue to exist but be orphaned.
+   * It's recommended to retire all drones before removing a hive.
+   *
+   * @param hiveId - The hive ID to remove
+   * @throws {Error} If hive is not found or if cells cannot be detached
+   *
+   * @example
+   * ```typescript
+   * // Retire all drones first
+   * const hive = colony.getHiveV2('hive_123');
+   * if (hive) {
+   *   for (const drone of hive.listDrones()) {
+   *     await hive.retireDrone(drone.id);
+   *   }
+   *   await colony.removeHiveV2('hive_123');
+   * }
+   * ```
+   */
+  async removeHiveV2(hiveId: string): Promise<void> {
+    const hive = this._hivesV2.get(hiveId);
+    if (!hive) {
+      throw new Error(`HiveV2 not found: ${hiveId}`);
+    }
+
+    // Detach all cells
+    const cells = hive.listCells();
+    for (const cellInfo of cells) {
+      try {
+        await hive.removeCell(cellInfo.id);
+      } catch (error) {
+        // If a cell is occupied, we can't remove it
+        throw new Error(
+          `Cannot remove hive ${hiveId}: cell ${cellInfo.id} is occupied. ` +
+            `Retire all drones before removing the hive. ` +
+            `Original error: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+
+    // Remove event listeners
+    hive.removeAllListeners();
+
+    // Remove from tracking
+    this._hivesV2.delete(hiveId);
   }
 }

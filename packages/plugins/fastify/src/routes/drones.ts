@@ -112,7 +112,9 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           createdAt: drone.createdAt,
           metadata: drone.metadata,
           hiveId: drone.hiveId,
+          // eslint-disable-next-line @typescript-eslint/no-deprecated
           worktreeId: drone.worktreeId,
+          cellId: drone.cellId,
           prompt: drone.prompt,
         };
 
@@ -196,7 +198,9 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         createdAt: drone.createdAt,
         metadata: drone.metadata,
         hiveId: drone.hiveId,
+        // eslint-disable-next-line @typescript-eslint/no-deprecated
         worktreeId: drone.worktreeId,
+        cellId: drone.cellId,
         prompt: drone.prompt,
       };
 
