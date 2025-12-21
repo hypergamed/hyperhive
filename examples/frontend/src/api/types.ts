@@ -136,6 +136,12 @@ export interface DroneInfo {
   status: DroneStatus;
   createdAt: string;
   metadata: Record<string, unknown>;
+  /** Hive ID if drone was hatched in a hive */
+  hiveId: string | undefined;
+  /** Worktree ID if drone is using a worktree */
+  worktreeId: string | undefined;
+  /** Initial prompt/task for this drone */
+  prompt: string | undefined;
 }
 
 export interface CreateDroneBody {

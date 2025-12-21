@@ -5,6 +5,7 @@ import { useQueueContext } from "../../context/queue-context";
 import { useDroneContext } from "../../context/drone-context";
 import { StatusIndicator, getStatusLabel } from "../ui/status-indicator";
 import { Button } from "../ui/button";
+import { InfoRow } from "../ui/info-row";
 
 /**
  * Slide-in context drawer for showing details of selected items.
@@ -214,20 +215,6 @@ function DroneDrawerContent({ droneId }: { droneId: string }) {
           Retire Drone
         </Button>
       </div>
-    </div>
-  );
-}
-
-function InfoRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div>
-      <dt className="text-xs text-[var(--color-text-muted)]">{label}</dt>
-      <dd
-        className={`text-sm text-[var(--color-text-primary)] truncate ${mono ? "font-mono" : ""}`}
-        title={value}
-      >
-        {value}
-      </dd>
     </div>
   );
 }

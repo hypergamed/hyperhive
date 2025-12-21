@@ -1,7 +1,11 @@
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { PanelRightOpen, PanelRightClose } from "lucide-react";
 import { useChat } from "../../hooks/use-chat";
 import { useDroneContext } from "../../context/drone-context";
 import { MessageList } from "./message-list";
 import { ChatInput } from "./chat-input";
+import { DroneSidebar } from "./drone-sidebar";
 import { DroneStatus, ConnectionStatus } from "../drone/drone-status";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -12,7 +16,11 @@ interface ChatContainerProps {
 }
 
 export function ChatContainer({ droneId }: ChatContainerProps) {
-  const { updateDroneStatus } = useDroneContext();
+  const navigate = useNavigate();
+  const { updateDroneStatus, getDrone, retireDrone } = useDroneContext();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const drone = getDrone(droneId);
 
   const {
     items,
@@ -32,6 +40,11 @@ export function ChatContainer({ droneId }: ChatContainerProps) {
       updateDroneStatus(droneId, { status });
     },
   });
+
+  const handleRetire = async () => {
+    await retireDrone(droneId);
+    void navigate("/drones");
+  };
 
   return (
     <div className="flex flex-col h-full">
@@ -55,34 +68,55 @@ export function ChatContainer({ droneId }: ChatContainerProps) {
               </Badge>
             </div>
           )}
-          <Button variant="ghost" size="sm" onClick={clearMessages}>
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-              />
-            </svg>
-            Clear
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSidebarOpen(!sidebarOpen);
+            }}
+            title={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+          >
+            {sidebarOpen ? (
+              <PanelRightClose className="w-4 h-4" />
+            ) : (
+              <PanelRightOpen className="w-4 h-4" />
+            )}
           </Button>
         </div>
       </div>
 
-      {/* Messages */}
-      <MessageList
-        items={items}
-        respondToToolInput={respondToToolInput}
-        skipToolInput={skipToolInput}
-      />
+      {/* Content area */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* Main chat column */}
+        <div className="flex flex-1 flex-col overflow-hidden">
+          {/* Messages */}
+          <MessageList
+            items={items}
+            respondToToolInput={respondToToolInput}
+            skipToolInput={skipToolInput}
+          />
 
-      {/* Input */}
-      <ChatInput
-        onSend={sendMessage}
-        onInterrupt={interrupt}
-        isProcessing={isProcessing}
-        isConnected={isConnected}
-      />
+          {/* Input */}
+          <ChatInput
+            onSend={sendMessage}
+            onInterrupt={interrupt}
+            isProcessing={isProcessing}
+            isConnected={isConnected}
+          />
+        </div>
+
+        {/* Sidebar - conditionally rendered */}
+        {sidebarOpen && drone && (
+          <DroneSidebar
+            drone={drone}
+            onClose={() => {
+              setSidebarOpen(false);
+            }}
+            onClearHistory={clearMessages}
+            onRetire={() => void handleRetire()}
+          />
+        )}
+      </div>
     </div>
   );
 }
