@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
+import path from "node:path";
 import type {
   HiveRoutesPluginOptions,
   RegisterHiveBody,
@@ -11,6 +12,50 @@ import type {
   ErrorResponse,
 } from "../types.js";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
+import { ErrorCodes, handleError } from "../errors.js";
+
+/**
+ * Validates a path to prevent path traversal attacks.
+ *
+ * @param pathToValidate - The path string to validate
+ * @param allowedBasePaths - Optional array of allowed base directories
+ * @returns The validated absolute path
+ * @throws Error if path is invalid, contains traversal attempts, or escapes allowed directories
+ */
+function validatePath(pathToValidate: string, allowedBasePaths?: string[]): string {
+  // Check for null bytes
+  if (pathToValidate.includes("\0")) {
+    throw new Error("Path contains invalid null byte");
+  }
+
+  // Normalize and resolve to absolute path
+  const normalizedPath = path.normalize(pathToValidate);
+  const resolvedPath = path.resolve(normalizedPath);
+
+  // Check that the path is absolute
+  if (!path.isAbsolute(resolvedPath)) {
+    throw new Error("Path must be absolute");
+  }
+
+  // If allowed base paths are provided, validate against them
+  if (allowedBasePaths && allowedBasePaths.length > 0) {
+    const normalizedBasePaths = allowedBasePaths.map((basePath) =>
+      path.resolve(path.normalize(basePath))
+    );
+
+    const isWithinAllowedPaths = normalizedBasePaths.some(
+      (basePath) => resolvedPath.startsWith(basePath + path.sep) || resolvedPath === basePath
+    );
+
+    if (!isWithinAllowedPaths) {
+      throw new Error(
+        `Path "${resolvedPath}" is outside allowed directories: ${normalizedBasePaths.join(", ")}`
+      );
+    }
+  }
+
+  return resolvedPath;
+}
 
 /**
  * Hive routes plugin implementation.
@@ -54,12 +99,12 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
                 required: ["name", "path"],
                 properties: {
                   name: { type: "string", minLength: 1 },
-                  path: { type: "string", minLength: 1 },
+                  path: { type: "string", minLength: 1, pattern: "^/[^\0]+$" },
                   defaultBranch: { type: "string" },
                 },
               },
             },
-            worktreeBaseDir: { type: "string" },
+            worktreeBaseDir: { type: "string", pattern: "^/[^\0]+$" },
             cleanupPolicy: {
               type: "string",
               enum: ["auto", "manual", "on-success", "on-error"],
@@ -74,12 +119,24 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
       const context = createContext(request, reply);
 
       try {
+        // Validate repository paths to prevent path traversal attacks
+        const validatedRepositories = request.body.repositories.map((repo) => ({
+          ...repo,
+          path: validatePath(repo.path),
+        }));
+
+        // Validate worktreeBaseDir if provided
+        let validatedWorktreeBaseDir: string | undefined;
+        if (request.body.worktreeBaseDir !== undefined) {
+          validatedWorktreeBaseDir = validatePath(request.body.worktreeBaseDir);
+        }
+
         const hive = colony.registerHive({
           id: request.body.id,
-          repositories: request.body.repositories,
+          repositories: validatedRepositories,
           ...(request.body.name !== undefined && { name: request.body.name }),
-          ...(request.body.worktreeBaseDir !== undefined && {
-            worktreeBaseDir: request.body.worktreeBaseDir,
+          ...(validatedWorktreeBaseDir !== undefined && {
+            worktreeBaseDir: validatedWorktreeBaseDir,
           }),
           ...(request.body.cleanupPolicy !== undefined && {
             cleanupPolicy: request.body.cleanupPolicy,
@@ -92,24 +149,15 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
         // Convert to response format
         const hiveInfo = colony.listHives().find((h) => h.id === hive.id);
         if (!hiveInfo) {
-          return await reply.code(500).send({ error: "Hive created but not found in list" });
+          return await reply.code(500).send({
+            error: "Hive created but not found in list",
+            code: ErrorCodes.INTERNAL_ERROR,
+          });
         }
 
         return await reply.code(201).send(hiveInfo);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to register hive";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Failed to register hive");
       }
     }
   );
@@ -129,12 +177,18 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
     const hive = colony.getHive(request.params.hiveId);
 
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     const hiveInfo = colony.listHives().find((h) => h.id === hive.id);
     if (!hiveInfo) {
-      return reply.code(500).send({ error: "Hive exists but not found in list" });
+      return reply.code(500).send({
+        error: "Hive exists but not found in list",
+        code: ErrorCodes.INTERNAL_ERROR,
+      });
     }
 
     return hiveInfo;
@@ -151,7 +205,10 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
 
     const hive = colony.getHive(hiveId);
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     try {
@@ -159,8 +216,7 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
       await executeHook(hooks.onHiveRemoved, hiveId, context);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to remove hive";
-      return reply.code(500).send({ error: message });
+      return handleError(reply, error, "Failed to remove hive");
     }
   });
 
@@ -173,7 +229,10 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
     const hive = colony.getHive(request.params.hiveId);
 
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     return colony.listWorktrees(request.params.hiveId);
@@ -207,7 +266,10 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
 
       const hive = colony.getHive(hiveId);
       if (!hive) {
-        return reply.code(404).send({ error: "Hive not found" });
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
       }
 
       try {
@@ -228,19 +290,7 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
 
         return await reply.code(201).send(worktreeInfo);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to create worktree";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Failed to create worktree");
       }
     }
   );
@@ -255,12 +305,18 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
 
     const hive = colony.getHive(hiveId);
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     const worktree = colony.getWorktree(worktreeId);
     if (worktree?.hiveId !== hiveId) {
-      return reply.code(404).send({ error: "Worktree not found" });
+      return reply.code(404).send({
+        error: "Worktree not found",
+        code: ErrorCodes.WORKTREE_NOT_FOUND,
+      });
     }
 
     return {
@@ -288,12 +344,18 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
 
     const hive = colony.getHive(hiveId);
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     const worktree = colony.getWorktree(worktreeId);
     if (worktree?.hiveId !== hiveId) {
-      return reply.code(404).send({ error: "Worktree not found" });
+      return reply.code(404).send({
+        error: "Worktree not found",
+        code: ErrorCodes.WORKTREE_NOT_FOUND,
+      });
     }
 
     try {
@@ -301,19 +363,7 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
       await executeHook(hooks.onWorktreeRemoved, worktreeId, hiveId, context);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to remove worktree";
-      // Check for specific error types to determine status code
-      if (message.includes("not found")) {
-        return reply.code(404).send({ error: message });
-      }
-      if (
-        message.includes("validation") ||
-        message.includes("invalid") ||
-        message.includes("required")
-      ) {
-        return reply.code(400).send({ error: message });
-      }
-      return reply.code(500).send({ error: message });
+      return handleError(reply, error, "Failed to remove worktree");
     }
   });
 }

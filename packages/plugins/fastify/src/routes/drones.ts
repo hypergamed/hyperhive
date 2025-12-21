@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
+import path from "node:path";
 import type {
   AssistantMessage,
   ToolStartEvent,
@@ -21,16 +22,95 @@ import type {
   AllHistoryResponse,
 } from "../types.js";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
+import { ErrorCodes, handleError } from "../errors.js";
 
 /**
- * Safely parse an integer from a string.
- * Returns undefined if the value is undefined or results in NaN.
+ * Validates a path to prevent path traversal attacks.
+ *
+ * @param pathToValidate - The path string to validate
+ * @param allowedBasePaths - Optional array of allowed base directories
+ * @returns The validated absolute path
+ * @throws Error if path is invalid, contains traversal attempts, or escapes allowed directories
  */
-function parseIntSafe(value: string | undefined): number | undefined {
-  if (value === undefined) return undefined;
+function validateCwdPath(pathToValidate: string, allowedBasePaths?: string[]): string {
+  // Check for null bytes
+  if (pathToValidate.includes("\0")) {
+    throw new Error("Path contains invalid null byte");
+  }
+
+  // Normalize and resolve to absolute path
+  const normalizedPath = path.normalize(pathToValidate);
+  const resolvedPath = path.resolve(normalizedPath);
+
+  // Check that the path is absolute
+  if (!path.isAbsolute(resolvedPath)) {
+    throw new Error("Path must be absolute");
+  }
+
+  // If allowed base paths are provided, validate against them
+  if (allowedBasePaths && allowedBasePaths.length > 0) {
+    const normalizedBasePaths = allowedBasePaths.map((basePath) =>
+      path.resolve(path.normalize(basePath))
+    );
+
+    const isWithinAllowedPaths = normalizedBasePaths.some(
+      (basePath) => resolvedPath.startsWith(basePath + path.sep) || resolvedPath === basePath
+    );
+
+    if (!isWithinAllowedPaths) {
+      throw new Error(
+        `Path "${resolvedPath}" is outside allowed directories: ${normalizedBasePaths.join(", ")}`
+      );
+    }
+  }
+
+  return resolvedPath;
+}
+
+/**
+ * Result of parsing an integer from a string.
+ */
+type ParseIntResult = { success: true; value: number } | { success: false; error: string };
+
+/**
+ * Safely parse an integer from a string with validation.
+ * Returns a result object indicating success or failure with error message.
+ */
+function parseIntSafe(
+  value: string | undefined,
+  options?: {
+    min?: number;
+    max?: number;
+    fieldName?: string;
+  }
+): ParseIntResult {
+  if (value === undefined) {
+    return { success: true, value: 0 };
+  }
+
   const parsed = parseInt(value, 10);
-  if (isNaN(parsed)) return undefined;
-  return parsed;
+  if (isNaN(parsed)) {
+    return {
+      success: false,
+      error: `Invalid ${options?.fieldName ?? "number"}: must be a valid integer`,
+    };
+  }
+
+  if (options?.min !== undefined && parsed < options.min) {
+    return {
+      success: false,
+      error: `${options.fieldName ?? "Value"} must be at least ${String(options.min)}`,
+    };
+  }
+
+  if (options?.max !== undefined && parsed > options.max) {
+    return {
+      success: false,
+      error: `${options.fieldName ?? "Value"} must be at most ${String(options.max)}`,
+    };
+  }
+
+  return { success: true, value: parsed };
 }
 
 /**
@@ -45,6 +125,11 @@ type ValidHistoryType = (typeof validHistoryTypes)[number];
 function isValidHistoryType(type: string): type is ValidHistoryType {
   return validHistoryTypes.includes(type as ValidHistoryType);
 }
+
+/**
+ * Pattern validation constants for input sanitization.
+ */
+const SAFE_ID_PATTERN = "^[a-zA-Z0-9_-]+$";
 
 /**
  * Drone routes plugin implementation.
@@ -74,17 +159,17 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           type: "object",
           required: ["cwd"],
           properties: {
-            cwd: { type: "string" },
+            cwd: { type: "string", pattern: "^/[^\0]+$", maxLength: 1000 },
             model: { type: "string", enum: ["sonnet", "opus", "haiku"] },
-            systemPrompt: { type: "string" },
-            tools: { type: "array", items: { type: "string" } },
+            systemPrompt: { type: "string", maxLength: 50000 },
+            tools: { type: "array", items: { type: "string" }, maxItems: 100 },
             permissionMode: {
               type: "string",
               enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
             },
-            metadata: { type: "object", additionalProperties: true },
-            hiveId: { type: "string" },
-            worktreeId: { type: "string" },
+            metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
+            hiveId: { type: "string", pattern: SAFE_ID_PATTERN, maxLength: 100 },
+            worktreeId: { type: "string", pattern: SAFE_ID_PATTERN, maxLength: 100 },
           },
         },
       },
@@ -95,22 +180,28 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         request.body;
 
       try {
+        // Validate cwd path to prevent path traversal attacks
+        const validatedCwd = validateCwdPath(cwd);
+
         // Validate worktree exists if provided
         if (worktreeId) {
           const worktree = colony.getWorktree(worktreeId);
           if (!worktree) {
-            return await reply.code(404).send({ error: "Worktree not found" });
+            return await reply.code(404).send({
+              error: "Worktree not found",
+              code: ErrorCodes.WORKTREE_NOT_FOUND,
+            });
           }
           if (worktree.droneId) {
             return await reply.code(409).send({
               error: "Worktree already has a drone assigned",
-              code: "WORKTREE_IN_USE",
+              code: ErrorCodes.WORKTREE_IN_USE,
             });
           }
         }
 
         const drone = await colony.hatch({
-          cwd,
+          cwd: validatedCwd,
           model,
           systemPrompt,
           tools,
@@ -143,19 +234,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
 
         return await reply.code(201).send(response);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to create drone";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Failed to create drone");
       }
     }
   );
@@ -170,7 +249,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
   // NOTE: This route MUST be registered before /:id routes to avoid conflicts
   fastify.get<{
     Querystring: GetAllHistoryQuery;
-    Reply: AllHistoryResponse;
+    Reply: AllHistoryResponse | ErrorResponse;
   }>(
     `${normalizedPrefix}/history`,
     {
@@ -178,33 +257,54 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         querystring: {
           type: "object",
           properties: {
-            types: { type: "string" },
-            droneIds: { type: "string" },
-            limit: { type: "string" },
-            offset: { type: "string" },
+            types: { type: "string", maxLength: 200 },
+            droneIds: { type: "string", maxLength: 2000 },
+            limit: { type: "string", maxLength: 10 },
+            offset: { type: "string", maxLength: 10 },
             sortOrder: { type: "string", enum: ["asc", "desc"] },
           },
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const colony = getColony(fastify, decoratorName);
       const { types, droneIds, limit, offset, sortOrder } = request.query;
 
       // Parse and validate comma-separated types
       const typesArray = types ? types.split(",").filter(isValidHistoryType) : undefined;
 
+      // Validate that at least one valid type was provided if types were specified
+      if (types && typesArray?.length === 0) {
+        return reply.code(400).send({
+          error: `Invalid history types. Valid types are: ${validHistoryTypes.join(", ")}`,
+          code: ErrorCodes.VALIDATION_ERROR,
+        });
+      }
+
       const droneIdsArray = droneIds ? droneIds.split(",").filter(Boolean) : undefined;
 
-      // Parse pagination parameters safely
-      const parsedLimit = parseIntSafe(limit);
-      const parsedOffset = parseIntSafe(offset);
+      // Parse and validate pagination parameters
+      const limitResult = parseIntSafe(limit, { min: 1, max: 1000, fieldName: "limit" });
+      if (!limitResult.success) {
+        return reply.code(400).send({
+          error: limitResult.error,
+          code: ErrorCodes.VALIDATION_ERROR,
+        });
+      }
+
+      const offsetResult = parseIntSafe(offset, { min: 0, max: 1000000, fieldName: "offset" });
+      if (!offsetResult.success) {
+        return reply.code(400).send({
+          error: offsetResult.error,
+          code: ErrorCodes.VALIDATION_ERROR,
+        });
+      }
 
       const result = await colony.historyStore.getAllHistory({
         ...(typesArray !== undefined && { types: typesArray }),
         ...(droneIdsArray !== undefined && { droneIds: droneIdsArray }),
-        ...(parsedLimit !== undefined && { limit: parsedLimit }),
-        ...(parsedOffset !== undefined && { offset: parsedOffset }),
+        ...(limitResult.value > 0 && { limit: limitResult.value }),
+        ...(offsetResult.value > 0 && { offset: offsetResult.value }),
         ...(sortOrder !== undefined && { sortOrder }),
       });
 
@@ -218,12 +318,26 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
   // GET /:id - Get drone info (without history)
   fastify.get<{ Params: DroneIdParams; Reply: DroneInfoResponse | ErrorResponse }>(
     `${normalizedPrefix}/:id`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", pattern: SAFE_ID_PATTERN, maxLength: 100 },
+          },
+          required: ["id"],
+        },
+      },
+    },
     async (request, reply) => {
       const colony = getColony(fastify, decoratorName);
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
-        return reply.code(404).send({ error: "Drone not found" });
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
       }
 
       const response: DroneInfoResponse = {
@@ -276,14 +390,27 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
       // Parse and validate comma-separated types
       const typesArray = types ? types.split(",").filter(isValidHistoryType) : undefined;
 
-      // Parse pagination parameters safely
-      const parsedLimit = parseIntSafe(limit);
-      const parsedOffset = parseIntSafe(offset);
+      // Parse and validate pagination parameters
+      const limitResult = parseIntSafe(limit, { min: 1, max: 1000, fieldName: "limit" });
+      if (!limitResult.success) {
+        return reply.code(400).send({
+          error: limitResult.error,
+          code: ErrorCodes.VALIDATION_ERROR,
+        });
+      }
+
+      const offsetResult = parseIntSafe(offset, { min: 0, max: 1000000, fieldName: "offset" });
+      if (!offsetResult.success) {
+        return reply.code(400).send({
+          error: offsetResult.error,
+          code: ErrorCodes.VALIDATION_ERROR,
+        });
+      }
 
       const result = await colony.historyStore.getHistory(request.params.id, {
         ...(typesArray !== undefined && { types: typesArray }),
-        ...(parsedLimit !== undefined && { limit: parsedLimit }),
-        ...(parsedOffset !== undefined && { offset: parsedOffset }),
+        ...(limitResult.value > 0 && { limit: limitResult.value }),
+        ...(offsetResult.value > 0 && { offset: offsetResult.value }),
       });
 
       return {
@@ -302,7 +429,10 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
 
       const drone = colony.getDrone(id);
       if (!drone) {
-        return reply.code(404).send({ error: "Drone not found" });
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
       }
 
       await executeHook(hooks.onDroneRetired, id, createContext(request, reply));
@@ -321,7 +451,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           type: "object",
           required: ["prompt"],
           properties: {
-            prompt: { type: "string", minLength: 1 },
+            prompt: { type: "string", minLength: 1, maxLength: 100000 },
           },
         },
       },
@@ -331,13 +461,16 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
-        return reply.code(404).send({ error: "Drone not found" });
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
       }
 
       if (drone.status !== "idle") {
         return reply.code(409).send({
           error: `Drone is busy (status: ${drone.status})`,
-          code: "DRONE_BUSY",
+          code: ErrorCodes.DRONE_BUSY,
         });
       }
 
@@ -406,18 +539,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           error instanceof Error ? error : new Error(message),
           context
         );
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Buzz failed");
       } finally {
         drone.off("message", messageHandler);
         drone.off("tool:start", toolStartHandler);
@@ -436,7 +558,10 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
     const drone = colony.getDrone(request.params.id);
 
     if (!drone) {
-      return reply.code(404).send({ error: "Drone not found" });
+      return reply.code(404).send({
+        error: "Drone not found",
+        code: ErrorCodes.DRONE_NOT_FOUND,
+      });
     }
 
     drone.interrupt();

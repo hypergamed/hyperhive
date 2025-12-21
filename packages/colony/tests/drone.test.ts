@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Drone } from "../src/drone";
 import { InterruptError } from "../src/errors";
-import type { ToolInputEvent } from "../src/types";
+import type { ToolInputEvent, CompleteEvent } from "../src/types";
 import type { SdkQueryOptions, SdkMessage } from "../src/sdk-adapters/types";
 import {
   setGlobalSdkQuery,
@@ -1085,6 +1085,433 @@ describe("Drone", () => {
       expect(config.interactiveTools).toContain("AskUserQuestion");
       expect(config.interactiveTools).toContain("CustomTool");
       expect(config.interactiveTools).not.toContain("ExitPlanMode");
+    });
+  });
+
+  describe("Additional Lifecycle Tests", () => {
+    /**
+     * Helper to create a mock SDK that triggers canUseTool for interactive tools.
+     */
+    function createInteractiveMock(
+      toolName: string,
+      toolInput: Record<string, unknown>,
+      finalMessages: SdkMessage[] = []
+    ) {
+      return async function* (
+        _prompt: string,
+        options: import("../src/sdk-adapters/types").SdkQueryOptions
+      ) {
+        // Yield init message
+        yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+
+        // If canUseTool is provided and this is an interactive tool, call it
+        if (options.onToolInput && options.interactiveTools?.includes(toolName)) {
+          // Call the onToolInput callback (simulating SDK's canUseTool)
+          const response = await options.onToolInput(toolName, toolInput);
+
+          // Yield the tool result with merged response
+          yield {
+            type: "assistant" as const,
+            uuid: "msg-1",
+            message: {
+              content: [
+                {
+                  type: "text",
+                  text: `Tool ${toolName} completed with answers: ${JSON.stringify(response)}`,
+                },
+              ],
+            },
+          };
+        }
+
+        // Yield any additional messages
+        for (const msg of finalMessages) {
+          yield msg;
+        }
+      };
+    }
+
+    describe("buzz() with invalid status transitions", () => {
+      it("should throw when buzzing while awaiting_input", async () => {
+        setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+        const drone = new Drone("test-id", {
+          cwd: "/test",
+          interactiveTools: ["AskUserQuestion"],
+        });
+
+        // Start buzz - it will wait for tool input
+        const buzzPromise = drone.buzz("Ask me something");
+
+        // Wait for status to change to awaiting_input
+        await vi.waitFor(() => {
+          expect(drone.status).toBe("awaiting_input");
+        });
+
+        // Try to buzz again while waiting for input
+        await expect(drone.buzz("Second task")).rejects.toThrow(
+          "Cannot buzz while Drone is awaiting_input"
+        );
+
+        // Clean up - respond to the input
+        drone.interrupt();
+        await buzzPromise.catch(() => {
+          // Ignore interrupt error
+        });
+      });
+
+      it("should throw when buzzing while in error status", async () => {
+        // Create a mock that throws an error during buzz (not via SDK error result)
+        setGlobalSdkQuery(function* () {
+          yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+          throw new Error("Test error");
+        });
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+
+        // First buzz should trigger error
+        await drone.buzz("First task").catch(() => {
+          // Ignore error
+        });
+
+        // Verify drone is in error status
+        expect(drone.status).toBe("error");
+
+        // Try to buzz again while in error status
+        await expect(drone.buzz("Second task")).rejects.toThrow("Cannot buzz while Drone is error");
+      });
+
+      it("should throw when buzzing while tool_running", async () => {
+        // Create a mock that yields a tool_use but doesn't complete it
+        setGlobalSdkQuery(async function* () {
+          yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+          yield {
+            type: "assistant" as const,
+            uuid: "msg-1",
+            message: {
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tool-1",
+                  name: "Read",
+                  input: { file_path: "/test/file.ts" },
+                },
+              ],
+            },
+          };
+          // Delay to keep tool running
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        });
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+
+        // Start buzz
+        const buzzPromise = drone.buzz("Read file");
+
+        // Wait for tool to start
+        await vi.waitFor(() => {
+          expect(drone.status).toBe("tool_running");
+        });
+
+        // Try to buzz again while tool is running
+        await expect(drone.buzz("Second task")).rejects.toThrow(
+          "Cannot buzz while Drone is tool_running"
+        );
+
+        // Clean up
+        drone.interrupt();
+        await buzzPromise.catch(() => {
+          // Ignore interrupt error
+        });
+      });
+    });
+
+    describe("handleInteractiveToolInput timeout cleanup", () => {
+      it("should clear timeout when respond() is called", async () => {
+        const clearTimeoutSpy = vi.spyOn(global, "clearTimeout");
+
+        setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+        const drone = new Drone("test-id", {
+          cwd: "/test",
+          interactiveTools: ["AskUserQuestion"],
+          inputTimeoutMs: 5000, // Set a timeout
+        });
+
+        const toolInputHandler = vi.fn();
+        drone.on("tool:input", toolInputHandler);
+
+        const buzzPromise = drone.buzz("Ask me something");
+
+        await vi.waitFor(() => {
+          expect(toolInputHandler).toHaveBeenCalled();
+        });
+
+        const event = toolInputHandler.mock.calls[0]?.[0] as ToolInputEvent;
+
+        // Respond to the event
+        event.respond({ answers: {} });
+
+        // Wait for buzz to complete
+        await buzzPromise;
+
+        // clearTimeout should have been called
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+
+        clearTimeoutSpy.mockRestore();
+      });
+
+      it("should clear timeout when skip() is called", async () => {
+        const clearTimeoutSpy = vi.spyOn(global, "clearTimeout");
+
+        setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+        const drone = new Drone("test-id", {
+          cwd: "/test",
+          interactiveTools: ["AskUserQuestion"],
+          inputTimeoutMs: 5000,
+        });
+
+        const toolInputHandler = vi.fn();
+        drone.on("tool:input", toolInputHandler);
+
+        const buzzPromise = drone.buzz("Ask me something");
+
+        await vi.waitFor(() => {
+          expect(toolInputHandler).toHaveBeenCalled();
+        });
+
+        const event = toolInputHandler.mock.calls[0]?.[0] as ToolInputEvent;
+
+        // Skip the event
+        event.skip("User cancelled");
+
+        // Wait for buzz to reject
+        await buzzPromise.catch(() => {
+          // Ignore error
+        });
+
+        // clearTimeout should have been called
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+
+        clearTimeoutSpy.mockRestore();
+      });
+
+      it("should clear timeout when interrupt() is called during input", async () => {
+        const clearTimeoutSpy = vi.spyOn(global, "clearTimeout");
+
+        setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
+
+        const drone = new Drone("test-id", {
+          cwd: "/test",
+          interactiveTools: ["AskUserQuestion"],
+          inputTimeoutMs: 5000,
+        });
+
+        const toolInputHandler = vi.fn();
+        drone.on("tool:input", toolInputHandler);
+
+        const buzzPromise = drone.buzz("Ask me something");
+
+        await vi.waitFor(() => {
+          expect(toolInputHandler).toHaveBeenCalled();
+        });
+
+        // Interrupt while waiting for input
+        drone.interrupt();
+
+        // Wait for buzz to reject
+        await buzzPromise.catch(() => {
+          // Ignore error
+        });
+
+        // clearTimeout should have been called
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+
+        clearTimeoutSpy.mockRestore();
+      });
+    });
+
+    describe("Concurrent dispose during active buzz", () => {
+      it("should handle retire() called while buzz is in progress", async () => {
+        setGlobalSdkQuery(async function* () {
+          yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+          yield {
+            type: "stream_event" as const,
+            uuid: "msg-1",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text: "Starting" } },
+          };
+          // Delay to allow retire to happen
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          yield {
+            type: "stream_event" as const,
+            uuid: "msg-1",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text: " task" } },
+          };
+        });
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+        const buzzPromise = drone.buzz("Task");
+
+        // Wait a bit then retire
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        drone.retire();
+
+        // Buzz should complete without errors (interrupted)
+        await buzzPromise;
+
+        expect(drone.status).toBe("retired");
+        expect(drone.isRetired()).toBe(true);
+      });
+
+      it("should clean up properly when retired during buzz", async () => {
+        setGlobalSdkQuery(async function* () {
+          yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+          yield {
+            type: "stream_event" as const,
+            uuid: "msg-1",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text: "Working" } },
+          };
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        });
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+        const messageHandler = vi.fn();
+        drone.on("message:partial", messageHandler);
+
+        const buzzPromise = drone.buzz("Task");
+
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        drone.retire();
+
+        await buzzPromise;
+
+        // All listeners should be cleaned up
+        expect(drone.listenerCount("message")).toBe(0);
+        expect(drone.listenerCount("message:partial")).toBe(0);
+        expect(drone.listenerCount("status")).toBe(0);
+      });
+    });
+
+    describe("Token accumulation", () => {
+      it("should track totalInputTokens across buzz calls", async () => {
+        setGlobalSdkQuery(
+          createMockSdkQuery([
+            { type: "system", subtype: "init", session_id: "test-session" },
+            {
+              type: "assistant",
+              uuid: "msg-1",
+              message: { content: [{ type: "text", text: "Response" }] },
+            },
+            {
+              type: "result",
+              usage: {
+                input_tokens: 100,
+                output_tokens: 50,
+              },
+            },
+          ])
+        );
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+        const completeEvents: CompleteEvent[] = [];
+        drone.on("complete", (event: CompleteEvent) => {
+          completeEvents.push(event);
+        });
+
+        await drone.buzz("First task");
+
+        const firstEvent = completeEvents[0];
+        expect(firstEvent).toBeDefined();
+        expect(firstEvent?.usage.inputTokens).toBe(100);
+        expect(firstEvent?.usage.outputTokens).toBe(50);
+
+        // Reset mock for second call
+        setGlobalSdkQuery(
+          createMockSdkQuery([
+            { type: "system", subtype: "init", session_id: "test-session" },
+            {
+              type: "assistant",
+              uuid: "msg-2",
+              message: { content: [{ type: "text", text: "Second response" }] },
+            },
+            {
+              type: "result",
+              usage: {
+                input_tokens: 150,
+                output_tokens: 75,
+              },
+            },
+          ])
+        );
+
+        await drone.buzz("Second task");
+
+        const secondEvent = completeEvents[1];
+        expect(secondEvent).toBeDefined();
+        expect(secondEvent?.usage.inputTokens).toBe(150);
+        expect(secondEvent?.usage.outputTokens).toBe(75);
+      });
+
+      it("should report zero tokens when no usage info available", async () => {
+        setGlobalSdkQuery(
+          createMockSdkQuery([
+            { type: "system", subtype: "init", session_id: "test-session" },
+            {
+              type: "assistant",
+              uuid: "msg-1",
+              message: { content: [{ type: "text", text: "Response" }] },
+            },
+            // No result message with usage
+          ])
+        );
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+        const completeEvents: CompleteEvent[] = [];
+        drone.on("complete", (event: CompleteEvent) => {
+          completeEvents.push(event);
+        });
+
+        await drone.buzz("Task");
+
+        const event = completeEvents[0];
+        expect(event).toBeDefined();
+        expect(event?.usage.inputTokens).toBe(0);
+        expect(event?.usage.outputTokens).toBe(0);
+      });
+
+      it("should update token counts from result message", async () => {
+        setGlobalSdkQuery(
+          createMockSdkQuery([
+            { type: "system", subtype: "init", session_id: "test-session" },
+            {
+              type: "assistant",
+              uuid: "msg-1",
+              message: { content: [{ type: "text", text: "Response" }] },
+            },
+            {
+              type: "result",
+              usage: {
+                input_tokens: 250,
+                output_tokens: 125,
+              },
+            },
+          ])
+        );
+
+        const drone = new Drone("test-id", { cwd: "/test" });
+        const completeEvents: CompleteEvent[] = [];
+        drone.on("complete", (event: CompleteEvent) => {
+          completeEvents.push(event);
+        });
+
+        await drone.buzz("Task");
+
+        const event = completeEvents[0];
+        expect(event).toBeDefined();
+        expect(event?.usage.inputTokens).toBe(250);
+        expect(event?.usage.outputTokens).toBe(125);
+      });
     });
   });
 });

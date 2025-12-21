@@ -18,6 +18,10 @@ export { droneWebSocketPlugin } from "./websocket/index.js";
 // State management
 export { PollingStateManager, getPollingStateManager } from "./state/index.js";
 
+// Error handling
+export { ErrorCodes, handleError } from "./errors.js";
+export type { ErrorCode } from "./errors.js";
+
 // ==================== Type Exports ====================
 
 // Plugin option types

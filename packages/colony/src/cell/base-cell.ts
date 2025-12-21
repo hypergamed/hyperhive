@@ -131,20 +131,28 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
 
   /**
    * Atomically try to occupy the cell. Returns true if successful, false if cell was not idle.
-   * This is thread-safe and prevents race conditions.
+   *
+   * While JavaScript is single-threaded in the event loop, this method ensures atomicity by:
+   * 1. Checking status and updating state synchronously without any await points
+   * 2. Setting all internal state before emitting events to prevent async gaps
+   *
+   * This prevents race conditions where multiple tryOccupy calls could interleave.
    *
    * @param droneId - ID of the drone trying to occupy this cell
    * @returns true if cell was successfully occupied, false if cell was not idle
    */
   tryOccupy(droneId: string): boolean {
+    // JavaScript's single-threaded event loop makes this check-and-set atomic
     if (this._status !== "idle") {
       return false;
     }
 
-    // Proceed with occupation
+    // Immediately update all state synchronously to prevent any async gaps
     const previousStatus = this._status;
     this._droneId = droneId;
     this._status = "occupied";
+
+    // Events are emitted after state is fully updated
     this.emit("status", this._status, previousStatus);
     this.emit("occupied", droneId);
     return true;
@@ -376,6 +384,24 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
       throw new Error(`Invalid file path: "${filePath}" escapes working directory`);
     }
 
+    // Note: We don't resolve symlinks here because the file may not exist yet
+    // The validation ensures the path stays within bounds before resolution
     return absolutePath;
+  }
+
+  /**
+   * Reset a cell from error state back to pending.
+   * Can only reset cells that are in error state and not attached.
+   *
+   * @throws Error if cell is not in error state or is still attached
+   */
+  reset(): void {
+    if (this._status !== "error") {
+      throw new Error("Can only reset cells in error state");
+    }
+    if (this.isAttached()) {
+      throw new Error("Cannot reset attached cells");
+    }
+    this._status = "pending";
   }
 }

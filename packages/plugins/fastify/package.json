@@ -73,6 +73,7 @@
     "fastify": "^5.2.1",
     "tsup": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "ws": "^8.18.3"
   }
 }

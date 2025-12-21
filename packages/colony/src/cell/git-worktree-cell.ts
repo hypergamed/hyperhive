@@ -9,6 +9,36 @@ import type { GitWorktreeCellConfig, HiveContext, CommandResult, ExecOptions } f
 const execAsync = promisify(exec);
 
 /**
+ * Escape a shell argument to prevent command injection.
+ * This function escapes dangerous shell metacharacters.
+ *
+ * @param arg - The argument to escape
+ * @returns The escaped argument safe for shell execution
+ */
+function escapeShellArg(arg: string): string {
+  // Replace single quotes with '\'' (end quote, escaped quote, start quote)
+  // This is the safest way to escape for POSIX shells
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Validate that a branch name doesn't contain dangerous shell metacharacters.
+ *
+ * @param branchName - The branch name to validate
+ * @param fieldName - The name of the field (for error messages)
+ * @throws {Error} If the branch name contains dangerous characters
+ */
+function validateBranchName(branchName: string, fieldName: string): void {
+  // Check for shell metacharacters that could enable command injection
+  const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+  if (dangerousChars.test(branchName)) {
+    throw new Error(
+      `Invalid ${fieldName}: "${branchName}" contains dangerous shell metacharacters`
+    );
+  }
+}
+
+/**
  * Error specific to GitWorktreeCell operations.
  */
 export class GitWorktreeCellError extends Error {
@@ -64,6 +94,21 @@ export class GitWorktreeCell extends BaseCell {
     if (!config.repository || config.repository.trim() === "") {
       throw new Error("Repository name is required");
     }
+
+    // Validate branch names to prevent command injection
+    if (config.branch) {
+      validateBranchName(config.branch, "branch");
+    }
+    if (config.newBranch) {
+      validateBranchName(config.newBranch, "newBranch");
+    }
+    if (config.baseBranch) {
+      validateBranchName(config.baseBranch, "baseBranch");
+    }
+    if (config.suffix) {
+      validateBranchName(config.suffix, "suffix");
+    }
+
     this.config = config;
   }
 
@@ -145,25 +190,23 @@ export class GitWorktreeCell extends BaseCell {
 
       this.worktreePath = path.join(worktreeBaseDir, worktreeBaseName);
 
-      // Build git worktree add command
-      const args = ["worktree", "add"];
+      // Build git worktree add command with proper escaping
+      let command = "git worktree add";
 
       if (this.config.newBranch) {
-        args.push("-b", this.config.newBranch);
+        command += ` -b ${escapeShellArg(this.config.newBranch)}`;
       }
 
-      args.push(this.worktreePath);
+      command += ` ${escapeShellArg(this.worktreePath)}`;
 
       if (this.config.newBranch) {
         // When creating a new branch, use: baseBranch > repo.defaultBranch > "HEAD"
         const baseBranch = this.config.baseBranch ?? repositoryConfig?.defaultBranch ?? "HEAD";
-        args.push(baseBranch);
+        command += ` ${escapeShellArg(baseBranch)}`;
       } else if (this.config.branch) {
         // Checking out existing branch
-        args.push(this.config.branch);
+        command += ` ${escapeShellArg(this.config.branch)}`;
       }
-
-      const command = `git ${args.join(" ")}`;
 
       // Execute git worktree add
       try {
@@ -174,12 +217,24 @@ export class GitWorktreeCell extends BaseCell {
         // Cleanup worktree if it was created
         if (this.worktreePath) {
           try {
-            await execAsync(`git worktree remove --force ${this.worktreePath}`, {
+            await execAsync(`git worktree remove --force ${escapeShellArg(this.worktreePath)}`, {
               cwd: this.repositoryPath,
             });
           } catch {
             // Ignore cleanup errors - best effort
           }
+
+          // Remove empty worktree base directory if possible
+          const worktreeBaseDir = path.dirname(this.worktreePath);
+          try {
+            const remaining = await fs.readdir(worktreeBaseDir);
+            if (remaining.length === 0) {
+              await fs.rmdir(worktreeBaseDir);
+            }
+          } catch {
+            // Ignore - best effort cleanup
+          }
+
           this.worktreePath = undefined;
         }
         throw error;
@@ -222,9 +277,8 @@ export class GitWorktreeCell extends BaseCell {
 
     try {
       if (this.worktreePath && this.repositoryPath) {
-        // Build git worktree remove command
-        const args = ["worktree", "remove", "--force", this.worktreePath];
-        const command = `git ${args.join(" ")}`;
+        // Build git worktree remove command with proper escaping
+        const command = `git worktree remove --force ${escapeShellArg(this.worktreePath)}`;
 
         // Execute git worktree remove
         await execAsync(command, { cwd: this.repositoryPath });
@@ -447,12 +501,14 @@ export class GitWorktreeCell extends BaseCell {
   private async branchExists(repoPath: string, branch: string): Promise<boolean> {
     try {
       // Check local branch
-      await execAsync(`git rev-parse --verify "${branch}"`, { cwd: repoPath });
+      await execAsync(`git rev-parse --verify ${escapeShellArg(branch)}`, { cwd: repoPath });
       return true;
     } catch {
       // Also check remote branches (e.g., origin/main)
       try {
-        await execAsync(`git rev-parse --verify "origin/${branch}"`, { cwd: repoPath });
+        await execAsync(`git rev-parse --verify ${escapeShellArg(`origin/${branch}`)}`, {
+          cwd: repoPath,
+        });
         return true;
       } catch {
         return false;

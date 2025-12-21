@@ -128,6 +128,44 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
     return Promise.resolve(queue.find((t) => t.status === "pending"));
   }
 
+  /**
+   * Atomically claims the next pending task by combining peek and markProcessing.
+   * This prevents race conditions where multiple processors try to claim the same task.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns The claimed task if one was available, null otherwise
+   */
+  claimNextTask(hiveId: string, repositoryName: string): Promise<QueuedTask | null> {
+    const queueKey = createQueueKey(hiveId, repositoryName);
+    const queue = this._queues.get(queueKey);
+    if (!queue || queue.length === 0) {
+      return Promise.resolve(null);
+    }
+
+    // Find first pending task and atomically mark it as processing
+    for (let i = 0; i < queue.length; i++) {
+      const task = queue[i];
+      if (task?.status === "pending") {
+        // Create updated task with processing status
+        const updatedTask: QueuedTask = {
+          ...task,
+          status: "processing",
+        };
+
+        // Update in the queue and tasks map
+        queue[i] = updatedTask;
+        this._tasksById.set(task.id, updatedTask);
+
+        // Emit processing event
+        this.emit("task:processing", task.id);
+
+        return Promise.resolve(updatedTask);
+      }
+    }
+    return Promise.resolve(null);
+  }
+
   remove(taskId: string): Promise<boolean> {
     const task = this._tasksById.get(taskId);
     if (!task) {

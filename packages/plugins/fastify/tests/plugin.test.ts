@@ -342,4 +342,64 @@ describe("droneRoutesPlugin", () => {
       await hookApp.close();
     });
   });
+
+  describe("path validation security", () => {
+    let validationApp: FastifyInstance;
+
+    beforeEach(async () => {
+      validationApp = Fastify();
+      await validationApp.register(hyperhiveCorePlugin);
+      await validationApp.register(droneRoutesPlugin, { prefix: "/api/drones" });
+      await validationApp.ready();
+    });
+
+    afterEach(async () => {
+      await validationApp.close();
+    });
+
+    it("should reject paths with null bytes", async () => {
+      const response = await validationApp.inject({
+        method: "POST",
+        url: "/api/drones",
+        payload: { cwd: "/test\0malicious" },
+      });
+
+      // Schema validation (pattern) rejects null bytes before our validation
+      expect(response.statusCode).toBe(400);
+    });
+
+    it("should reject non-absolute paths", async () => {
+      const response = await validationApp.inject({
+        method: "POST",
+        url: "/api/drones",
+        payload: { cwd: "relative/path" },
+      });
+
+      expect(response.statusCode).toBe(400);
+    });
+
+    it("should accept valid absolute paths", async () => {
+      const response = await validationApp.inject({
+        method: "POST",
+        url: "/api/drones",
+        payload: { cwd: "/valid/absolute/path" },
+      });
+
+      expect(response.statusCode).toBe(201);
+    });
+
+    it("should normalize paths with traversal sequences", async () => {
+      const response = await validationApp.inject({
+        method: "POST",
+        url: "/api/drones",
+        payload: { cwd: "/test/../another/path" },
+      });
+
+      // Should succeed because the path is normalized and still valid
+      expect(response.statusCode).toBe(201);
+      const body = response.json<DroneInfoResponse>();
+      // The path should be normalized to /another/path
+      expect(body.cwd).toBe("/another/path");
+    });
+  });
 });

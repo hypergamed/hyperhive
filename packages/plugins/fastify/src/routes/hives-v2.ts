@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
+import path from "node:path";
 import { createCellFromConfig } from "@hyperhive/colony";
 import type {
   HiveV2RoutesPluginOptions,
@@ -15,6 +16,50 @@ import type {
   ErrorResponse,
 } from "../types.js";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
+import { ErrorCodes, handleError } from "../errors.js";
+
+/**
+ * Validates a path to prevent path traversal attacks.
+ *
+ * @param pathToValidate - The path string to validate
+ * @param allowedBasePaths - Optional array of allowed base directories
+ * @returns The validated absolute path
+ * @throws Error if path is invalid, contains traversal attempts, or escapes allowed directories
+ */
+function validatePath(pathToValidate: string, allowedBasePaths?: string[]): string {
+  // Check for null bytes
+  if (pathToValidate.includes("\0")) {
+    throw new Error("Path contains invalid null byte");
+  }
+
+  // Normalize and resolve to absolute path
+  const normalizedPath = path.normalize(pathToValidate);
+  const resolvedPath = path.resolve(normalizedPath);
+
+  // Check that the path is absolute
+  if (!path.isAbsolute(resolvedPath)) {
+    throw new Error("Path must be absolute");
+  }
+
+  // If allowed base paths are provided, validate against them
+  if (allowedBasePaths && allowedBasePaths.length > 0) {
+    const normalizedBasePaths = allowedBasePaths.map((basePath) =>
+      path.resolve(path.normalize(basePath))
+    );
+
+    const isWithinAllowedPaths = normalizedBasePaths.some(
+      (basePath) => resolvedPath.startsWith(basePath + path.sep) || resolvedPath === basePath
+    );
+
+    if (!isWithinAllowedPaths) {
+      throw new Error(
+        `Path "${resolvedPath}" is outside allowed directories: ${normalizedBasePaths.join(", ")}`
+      );
+    }
+  }
+
+  return resolvedPath;
+}
 
 /**
  * Hive V2 routes plugin implementation.
@@ -57,7 +102,7 @@ function hiveV2RoutesPluginImpl(
           type: "object",
           required: ["name", "repositories"],
           properties: {
-            name: { type: "string", minLength: 1 },
+            name: { type: "string", minLength: 1, maxLength: 200 },
             repositories: {
               type: "array",
               minItems: 1,
@@ -66,19 +111,19 @@ function hiveV2RoutesPluginImpl(
                 type: "object",
                 required: ["name"],
                 properties: {
-                  name: { type: "string", minLength: 1 },
-                  path: { type: "string" },
-                  url: { type: "string" },
-                  defaultBranch: { type: "string" },
+                  name: { type: "string", minLength: 1, maxLength: 200 },
+                  path: { type: "string", pattern: "^/[^\0]+$", maxLength: 1000 },
+                  url: { type: "string", maxLength: 2000 },
+                  defaultBranch: { type: "string", maxLength: 200 },
                 },
               },
             },
-            worktreeBaseDir: { type: "string" },
+            worktreeBaseDir: { type: "string", pattern: "^/[^\0]+$", maxLength: 1000 },
             cleanupPolicy: {
               type: "string",
               enum: ["auto", "manual", "on-success", "on-error"],
             },
-            metadata: { type: "object", additionalProperties: true },
+            metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
           },
         },
       },
@@ -87,11 +132,28 @@ function hiveV2RoutesPluginImpl(
       const colony = getColony(fastify, decoratorName);
 
       try {
+        // Validate repository paths if provided
+        const validatedRepositories = request.body.repositories.map((repo) => {
+          if (repo.path !== undefined) {
+            return {
+              ...repo,
+              path: validatePath(repo.path),
+            };
+          }
+          return repo;
+        });
+
+        // Validate worktreeBaseDir if provided
+        let validatedWorktreeBaseDir: string | undefined;
+        if (request.body.worktreeBaseDir !== undefined) {
+          validatedWorktreeBaseDir = validatePath(request.body.worktreeBaseDir);
+        }
+
         const hive = colony.createHive({
           name: request.body.name,
-          repositories: request.body.repositories,
-          ...(request.body.worktreeBaseDir !== undefined && {
-            worktreeBaseDir: request.body.worktreeBaseDir,
+          repositories: validatedRepositories,
+          ...(validatedWorktreeBaseDir !== undefined && {
+            worktreeBaseDir: validatedWorktreeBaseDir,
           }),
           ...(request.body.cleanupPolicy !== undefined && {
             cleanupPolicy: request.body.cleanupPolicy,
@@ -104,19 +166,7 @@ function hiveV2RoutesPluginImpl(
 
         return await reply.code(201).send(hive.getInfo());
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to create hive";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Failed to create hive");
       }
     }
   );
@@ -136,7 +186,10 @@ function hiveV2RoutesPluginImpl(
     const hive = colony.getHiveV2(request.params.hiveId);
 
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     return hive.getInfo();
@@ -153,7 +206,10 @@ function hiveV2RoutesPluginImpl(
 
     const hive = colony.getHiveV2(hiveId);
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     try {
@@ -161,8 +217,7 @@ function hiveV2RoutesPluginImpl(
       await executeHook(hooks.onHiveRemoved, hiveId, context);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to remove hive";
-      return reply.code(500).send({ error: message });
+      return handleError(reply, error, "Failed to remove hive");
     }
   });
 
@@ -198,7 +253,10 @@ function hiveV2RoutesPluginImpl(
 
       const hive = colony.getHiveV2(hiveId);
       if (!hive) {
-        return reply.code(404).send({ error: "Hive not found" });
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
       }
 
       try {
@@ -207,19 +265,7 @@ function hiveV2RoutesPluginImpl(
 
         return await reply.code(201).send(cell.getInfo());
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to add cell";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Failed to add cell");
       }
     }
   );
@@ -233,7 +279,10 @@ function hiveV2RoutesPluginImpl(
     const hive = colony.getHiveV2(request.params.hiveId);
 
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     return hive.listCells();
@@ -249,12 +298,18 @@ function hiveV2RoutesPluginImpl(
 
     const hive = colony.getHiveV2(hiveId);
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     const cell = hive.getCell(cellId);
     if (!cell) {
-      return reply.code(404).send({ error: "Cell not found" });
+      return reply.code(404).send({
+        error: "Cell not found",
+        code: ErrorCodes.CELL_NOT_FOUND,
+      });
     }
 
     return cell.getInfo();
@@ -270,20 +325,25 @@ function hiveV2RoutesPluginImpl(
 
     const hive = colony.getHiveV2(hiveId);
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     const cell = hive.getCell(cellId);
     if (!cell) {
-      return reply.code(404).send({ error: "Cell not found" });
+      return reply.code(404).send({
+        error: "Cell not found",
+        code: ErrorCodes.CELL_NOT_FOUND,
+      });
     }
 
     try {
       await hive.removeCell(cellId);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to remove cell";
-      return reply.code(500).send({ error: message });
+      return handleError(reply, error, "Failed to remove cell");
     }
   });
 
@@ -304,18 +364,18 @@ function hiveV2RoutesPluginImpl(
           type: "object",
           required: ["cellId"],
           properties: {
-            cellId: { type: "string", minLength: 1 },
+            cellId: { type: "string", minLength: 1, maxLength: 100 },
             model: { type: "string", enum: ["sonnet", "opus", "haiku"] },
-            systemPrompt: { type: "string" },
-            tools: { type: "array", items: { type: "string" } },
+            systemPrompt: { type: "string", maxLength: 50000 },
+            tools: { type: "array", items: { type: "string" }, maxItems: 100 },
             permissionMode: {
               type: "string",
               enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
             },
-            metadata: { type: "object", additionalProperties: true },
-            maxThinkingTokens: { type: "number" },
-            interactiveTools: { type: "array", items: { type: "string" } },
-            inputTimeoutMs: { type: "number" },
+            metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
+            maxThinkingTokens: { type: "number", minimum: 0, maximum: 1000000 },
+            interactiveTools: { type: "array", items: { type: "string" }, maxItems: 50 },
+            inputTimeoutMs: { type: "number", minimum: 1000, maximum: 3600000 },
           },
         },
       },
@@ -327,7 +387,10 @@ function hiveV2RoutesPluginImpl(
 
       const hive = colony.getHiveV2(hiveId);
       if (!hive) {
-        return reply.code(404).send({ error: "Hive not found" });
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
       }
 
       try {
@@ -350,19 +413,7 @@ function hiveV2RoutesPluginImpl(
 
         return await reply.code(201).send(response);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to spawn drone";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return await reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return await reply.code(400).send({ error: message });
-        }
-        return await reply.code(500).send({ error: message });
+        return await handleError(reply, error, "Failed to spawn drone");
       }
     }
   );
@@ -376,7 +427,10 @@ function hiveV2RoutesPluginImpl(
     const hive = colony.getHiveV2(request.params.hiveId);
 
     if (!hive) {
-      return reply.code(404).send({ error: "Hive not found" });
+      return reply.code(404).send({
+        error: "Hive not found",
+        code: ErrorCodes.HIVE_NOT_FOUND,
+      });
     }
 
     return hive.listDrones();
@@ -406,12 +460,18 @@ function hiveV2RoutesPluginImpl(
 
       const hive = colony.getHiveV2(hiveId);
       if (!hive) {
-        return reply.code(404).send({ error: "Hive not found" });
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
       }
 
       const drone = hive.getDrone(droneId);
       if (!drone) {
-        return reply.code(404).send({ error: "Drone not found" });
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
       }
 
       try {
@@ -420,19 +480,7 @@ function hiveV2RoutesPluginImpl(
         await executeHook(hooks.onDroneRetired, droneId, context);
         return { success: true };
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to retire drone";
-        // Check for specific error types to determine status code
-        if (message.includes("not found")) {
-          return reply.code(404).send({ error: message });
-        }
-        if (
-          message.includes("validation") ||
-          message.includes("invalid") ||
-          message.includes("required")
-        ) {
-          return reply.code(400).send({ error: message });
-        }
-        return reply.code(500).send({ error: message });
+        return handleError(reply, error, "Failed to retire drone");
       }
     }
   );

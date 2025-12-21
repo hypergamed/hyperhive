@@ -11,6 +11,7 @@ import type {
 } from "../types.js";
 import type { QueuedTask } from "@hyperhive/colony";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
+import { ErrorCodes, handleError } from "../errors.js";
 
 /**
  * Convert a QueuedTask to response format.
@@ -93,7 +94,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
         querystring: {
           type: "object",
           properties: {
-            hiveId: { type: "string" },
+            hiveId: { type: "string", maxLength: 100 },
           },
         },
       },
@@ -115,7 +116,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
     if (!colony.taskQueue) {
       return reply.code(404).send({
         error: "Task queue is not enabled",
-        code: "QUEUE_DISABLED",
+        code: ErrorCodes.QUEUE_DISABLED,
       });
     }
 
@@ -134,34 +135,34 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
           type: "object",
           required: ["hiveId", "repositoryName", "worktreeConfig", "prompt"],
           properties: {
-            hiveId: { type: "string", minLength: 1 },
-            repositoryName: { type: "string", minLength: 1 },
+            hiveId: { type: "string", minLength: 1, maxLength: 100 },
+            repositoryName: { type: "string", minLength: 1, maxLength: 200 },
             worktreeConfig: {
               type: "object",
               required: ["repositoryName"],
               properties: {
-                repositoryName: { type: "string", minLength: 1 },
-                branch: { type: "string" },
-                newBranch: { type: "string" },
-                suffix: { type: "string" },
+                repositoryName: { type: "string", minLength: 1, maxLength: 200 },
+                branch: { type: "string", maxLength: 200 },
+                newBranch: { type: "string", maxLength: 200 },
+                suffix: { type: "string", maxLength: 100 },
               },
             },
             droneConfig: {
               type: "object",
               properties: {
                 model: { type: "string", enum: ["sonnet", "opus", "haiku"] },
-                systemPrompt: { type: "string" },
-                tools: { type: "array", items: { type: "string" } },
+                systemPrompt: { type: "string", maxLength: 50000 },
+                tools: { type: "array", items: { type: "string" }, maxItems: 100 },
                 permissionMode: {
                   type: "string",
                   enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
                 },
-                metadata: { type: "object", additionalProperties: true },
+                metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
               },
             },
-            prompt: { type: "string", minLength: 1 },
-            priority: { type: "number" },
-            metadata: { type: "object", additionalProperties: true },
+            prompt: { type: "string", minLength: 1, maxLength: 100000 },
+            priority: { type: "number", minimum: 0, maximum: 100 },
+            metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
           },
         },
       },
@@ -173,7 +174,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
       if (!colony.taskQueue) {
         return reply.code(400).send({
           error: "Task queue is not enabled",
-          code: "QUEUE_DISABLED",
+          code: ErrorCodes.QUEUE_DISABLED,
         });
       }
 
@@ -182,7 +183,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
       if (!hive) {
         return reply.code(404).send({
           error: `Hive not found: ${request.body.hiveId}`,
-          code: "HIVE_NOT_FOUND",
+          code: ErrorCodes.HIVE_NOT_FOUND,
         });
       }
 
@@ -205,10 +206,12 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
           return await reply.code(201).send(mapTaskToResponse(task));
         }
 
-        return await reply.code(500).send({ error: "Task created but not found" });
+        return await reply.code(500).send({
+          error: "Task created but not found",
+          code: ErrorCodes.INTERNAL_ERROR,
+        });
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to enqueue task";
-        return await reply.code(400).send({ error: message });
+        return await handleError(reply, error, "Failed to enqueue task");
       }
     }
   );
@@ -223,7 +226,10 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
     const task = tasks.find((t) => t.id === request.params.taskId);
 
     if (!task) {
-      return reply.code(404).send({ error: "Task not found" });
+      return reply.code(404).send({
+        error: "Task not found",
+        code: ErrorCodes.TASK_NOT_FOUND,
+      });
     }
 
     return mapTaskToResponse(task);
@@ -240,7 +246,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
     if (!removed) {
       return reply.code(404).send({
         error: "Task not found or already processing",
-        code: "NOT_FOUND",
+        code: ErrorCodes.TASK_NOT_FOUND,
       });
     }
 

@@ -68,6 +68,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   private readonly _hiveManager: HiveManager;
   private readonly _taskQueue: TaskQueue | null;
   private readonly _hivesV2 = new Map<string, HiveV2>();
+  private readonly _hiveV2Cleanups = new Map<string, (() => void)[]>();
   private readonly _processingLocks = new Map<string, boolean>();
   private _disposed = false;
   private _eventCleanupFns: (() => void)[] = [];
@@ -174,9 +175,21 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   /**
    * Hatches a new Drone (creates a new LLM session).
    *
+   * Async/Sync: Asynchronous method that returns a Promise.
+   *
+   * Error handling:
+   * - Throws Error (not emits) if colony has been disposed
+   * - Applies beforeHatch hook which may throw
+   * - Drone creation errors are propagated to caller
+   *
+   * Cleanup behavior:
+   * - Sets up automatic cleanup via onRetire callback
+   * - On retire, drone is removed from colony tracking
+   * - On retire, drone's history is deleted from history store
+   *
    * @param config - Drone configuration
    * @returns The newly created Drone
-   * @throws {Error} If the colony has been disposed
+   * @throws {Error} If the colony has been disposed or beforeHatch hook fails
    *
    * @example
    * ```typescript
@@ -215,6 +228,13 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       this._historyStore
     );
 
+    // Register onRetire callback for automatic cleanup
+    drone.setOnRetireCallback((droneId) => {
+      this._drones.delete(droneId);
+      // Delete history for this drone
+      void this._historyStore.delete(droneId);
+    });
+
     this._drones.set(id, drone);
     this.emit("drone:hatched", drone);
 
@@ -229,13 +249,24 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   /**
    * Recalls (resumes) an existing session by SDK session ID.
    *
-   * Creates a new Drone that will resume the previous session
-   * when buzz() is called.
+   * Creates a new Drone that will resume the previous session when buzz() is called.
+   *
+   * Async/Sync: Asynchronous method that returns a Promise.
+   *
+   * Error handling:
+   * - Throws Error (not emits) if colony has been disposed
+   * - Applies beforeHatch hook which may throw
+   * - Drone creation errors are propagated to caller
+   *
+   * Cleanup behavior:
+   * - Same as hatch(): sets up automatic cleanup via onRetire callback
+   * - On retire, drone is removed from colony tracking
+   * - On retire, drone's history is deleted from history store
    *
    * @param sessionId - The SDK session ID to resume
    * @param config - Drone configuration (cwd is required)
    * @returns A new Drone configured to resume the session
-   * @throws {Error} If the colony has been disposed
+   * @throws {Error} If the colony has been disposed or beforeHatch hook fails
    *
    * @example
    * ```typescript
@@ -278,6 +309,13 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     // Set the session ID so the drone resumes on first buzz
     drone._setSessionIdForResume(sessionId);
 
+    // Register onRetire callback for automatic cleanup
+    drone.setOnRetireCallback((droneId) => {
+      this._drones.delete(droneId);
+      // Delete history for this drone
+      void this._historyStore.delete(droneId);
+    });
+
     this._drones.set(id, drone);
     this.emit("drone:hatched", drone);
 
@@ -301,11 +339,32 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
   /**
    * Retires a Drone and removes it from tracking.
-   * Also deletes the drone's history from the history store.
-   * If the drone was in a hive, handles worktree cleanup and queue processing.
+   *
+   * Async/Sync: Synchronous method (returns void, not Promise).
+   * However, triggers asynchronous cleanup operations internally.
+   *
+   * Error handling:
+   * - Silently returns if drone not found (no throw, no emit)
+   * - Worktree cleanup errors are emitted via 'error' event
+   * - Queue processing errors are emitted via 'error' event
+   *
+   * Cleanup behavior:
+   * - Calls drone.retire() which triggers onRetire callback
+   * - Removes drone from colony tracking (_drones map)
+   * - Deletes drone's history from history store
+   * - If drone was in a hive, releases worktree and applies cleanup policy
+   * - Attempts to process next queued task for the hive/repository
    *
    * @param droneId - Drone ID to retire
    * @param options - Retirement options
+   * @param options.success - Whether drone completed successfully (affects cleanup policy)
+   *
+   * @example
+   * ```typescript
+   * const drone = await colony.hatch({ cwd: '/project' });
+   * await drone.buzz('Fix bug');
+   * colony.retire(drone.id, { success: true });
+   * ```
    */
   retire(droneId: string, options?: { success?: boolean }): void {
     const drone = this._drones.get(droneId);
@@ -321,11 +380,10 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
         repositoryName = worktree?.repositoryName;
       }
 
+      // Call drone.retire() - this will trigger the onRetire callback which:
+      // - Removes drone from _drones map
+      // - Deletes history from history store
       drone.retire();
-      this._drones.delete(droneId);
-
-      // Delete history (fire and forget)
-      void this._historyStore.delete(droneId);
 
       // Handle worktree cleanup if drone was in a hive
       if (hiveId) {
@@ -338,16 +396,15 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       if (hiveId && repositoryName) {
         // Use setImmediate to defer processing until after the current call stack completes
         setImmediate(() => {
-          // Check processing lock and active drone to avoid race condition
-          if (this.isProcessing(hiveId, repositoryName)) {
-            return;
-          }
+          // Check if there's already an active drone to avoid race condition
           if (this.hasActiveDroneForRepo(hiveId, repositoryName)) {
             return;
           }
 
-          // Set processing lock
-          this.setProcessing(hiveId, repositoryName, true);
+          // Atomically try to acquire the processing lock
+          if (!this.tryAcquireProcessingLock(hiveId, repositoryName)) {
+            return;
+          }
 
           this.processNextQueuedTask(hiveId, repositoryName)
             .catch((error: unknown) => {
@@ -434,9 +491,17 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   /**
    * Registers a new hive (code scope).
    *
+   * Async/Sync: Synchronous method (returns immediately).
+   *
+   * Error handling:
+   * - Throws Error if colony has been disposed
+   * - Throws HiveError if hive ID already exists
+   * - Throws HiveError if no repositories provided
+   *
    * @param config - Hive configuration
    * @returns The registered hive
    * @throws {Error} If the colony has been disposed
+   * @throws {HiveError} If hive validation fails
    *
    * @example
    * ```typescript
@@ -475,8 +540,23 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   /**
    * Removes a hive and optionally all its worktrees.
    *
+   * Async/Sync: Asynchronous method (returns Promise).
+   *
+   * Error handling:
+   * - Throws HiveError if hive not found
+   * - Throws HiveError if hive has active worktrees and forceRemoveWorktrees is false
+   * - Throws AggregateError if any worktree removals fail
+   *
+   * Cleanup behavior:
+   * - If forceRemoveWorktrees is true, removes all worktrees in the hive
+   * - Removes hive from colony tracking
+   * - Emits 'hive:removed' event on successful removal
+   *
    * @param hiveId - The hive ID to remove
    * @param options - Removal options
+   * @param options.forceRemoveWorktrees - If true, removes all worktrees
+   * @throws {HiveError} If hive not found or has active worktrees without force
+   * @throws {AggregateError} If worktree removals fail
    */
   async removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void> {
     await this._hiveManager.removeHive(hiveId, options);
@@ -518,11 +598,18 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * Use this when you want to create an isolated workspace for manual work,
    * inspection, or to later assign a drone to it.
    *
+   * Async/Sync: Asynchronous method (returns Promise).
+   *
+   * Error handling:
+   * - Throws HiveError if hive not found
+   * - Throws HiveError if repository not found in hive
+   * - Throws WorktreeError if git worktree creation fails
+   *
    * @param hiveId - The hive ID
    * @param config - Worktree configuration
    * @returns The created worktree
-   * @throws {HiveError} If hive not found
-   * @throws {WorktreeError} If repository not found or creation fails
+   * @throws {HiveError} If hive or repository not found
+   * @throws {WorktreeError} If worktree creation fails
    *
    * @example
    * ```typescript
@@ -541,10 +628,25 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   /**
    * Removes a worktree from a hive.
    *
+   * Async/Sync: Asynchronous method (returns Promise).
+   *
+   * Error handling:
+   * - Silently returns if worktree not found (no throw)
+   * - Throws WorktreeError if worktree is in use and force is false
+   * - Throws Error if git worktree removal fails
+   * - Emits 'worktree:error' event on removal failure
+   *
+   * Cleanup behavior:
+   * - Removes git worktree from filesystem
+   * - Removes worktree from hive tracking
+   * - If force is true, releases drone assignment first
+   * - Emits 'worktree:removed' event on success
+   *
    * @param worktreeId - The worktree ID to remove
    * @param options - Removal options
    * @param options.force - Force removal even if worktree is in use by a drone
    * @throws {WorktreeError} If worktree is in use and force is false
+   * @throws {Error} If git worktree removal fails
    *
    * @example
    * ```typescript
@@ -595,6 +697,16 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     // Assign drone to worktree (worktreeId first, then droneId)
     this._hiveManager.assignDroneToWorktree(worktree.id, drone.id);
 
+    // Enhance onRetire callback to also handle worktree cleanup
+    // eslint-disable-next-line @typescript-eslint/dot-notation -- accessing private property intentionally
+    const baseCallback = drone["_onRetireCallback"];
+    drone.setOnRetireCallback((droneId) => {
+      // Call base cleanup first
+      baseCallback?.(droneId);
+      // Then handle hive-specific cleanup
+      void this._hiveManager.handleDroneRetirement(droneId, true);
+    });
+
     return drone;
   }
 
@@ -641,6 +753,23 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   }
 
   /**
+   * Atomically attempts to acquire the processing lock for a hive/repository.
+   * This is a test-and-set operation that prevents race conditions.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns true if the lock was acquired, false if it was already locked
+   */
+  private tryAcquireProcessingLock(hiveId: string, repositoryName: string): boolean {
+    const key = this.getProcessingKey(hiveId, repositoryName);
+    if (this._processingLocks.get(key) === true) {
+      return false;
+    }
+    this._processingLocks.set(key, true);
+    return true;
+  }
+
+  /**
    * Checks if there's an active drone working in a hive/repository combination.
    * Used to determine if a new task can be processed immediately.
    *
@@ -649,7 +778,12 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * @returns true if there's already a drone working in this hive/repo
    */
   private hasActiveDroneForRepo(hiveId: string, repositoryName: string): boolean {
-    for (const drone of this._drones.values()) {
+    // Create a snapshot of drone IDs to prevent modification during iteration
+    const droneIds = Array.from(this._drones.keys());
+    for (const droneId of droneIds) {
+      const drone = this._drones.get(droneId);
+      if (!drone) continue;
+
       // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
       if (drone.hiveId === hiveId && drone.worktreeId) {
         // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
@@ -666,7 +800,20 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * Enqueues a task for later execution.
    *
    * If no drone is currently working in the task's hive/repository,
-   * the task will be processed immediately.
+   * the task will be processed immediately (deferred via setImmediate).
+   *
+   * Async/Sync: Asynchronous method (returns Promise).
+   *
+   * Error handling:
+   * - Throws Error if colony has been disposed
+   * - Throws Error if task queue is not enabled
+   * - Task processing errors are emitted via 'error' event
+   *
+   * Cleanup behavior:
+   * - Task is automatically dequeued when processing starts
+   * - On successful completion, task is marked as completed
+   * - On failure, task is marked as failed
+   * - Processing locks are always released, even on error
    *
    * @param config - Queued task configuration
    * @returns The task ID
@@ -697,16 +844,15 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     // Use setImmediate to defer processing until after the current call stack completes
     // This ensures the task is returned to the caller before being dequeued for processing
     setImmediate(() => {
-      // Check processing lock and active drone inside setImmediate to avoid race condition
-      if (this.isProcessing(config.hiveId, config.repositoryName)) {
-        return;
-      }
+      // Check if there's already an active drone inside setImmediate to avoid race condition
       if (this.hasActiveDroneForRepo(config.hiveId, config.repositoryName)) {
         return;
       }
 
-      // Set processing lock
-      this.setProcessing(config.hiveId, config.repositoryName, true);
+      // Atomically try to acquire the processing lock
+      if (!this.tryAcquireProcessingLock(config.hiveId, config.repositoryName)) {
+        return;
+      }
 
       this.processNextQueuedTask(config.hiveId, config.repositoryName)
         .catch((error: unknown) => {
@@ -765,20 +911,13 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       return undefined;
     }
 
-    // Use peek to get the next pending task without removing it
-    const task = await this._taskQueue.peek(hiveId, repositoryName);
+    // Atomically claim the next task - this combines peek and markProcessing
+    const task = await this._taskQueue.claimNextTask(hiveId, repositoryName);
     if (!task) {
       return undefined;
     }
 
     try {
-      // Mark task as processing - this claims the task and prevents other processors from taking it
-      const marked = await this._taskQueue.markProcessing(task.id);
-      if (!marked) {
-        // Task was already claimed by another processor
-        return undefined;
-      }
-
       // Hatch drone for this task, including the prompt so it's stored on the drone
       const drone = await this._hatchInHive(task.hiveId, task.worktreeConfig, {
         ...task.droneConfig,
@@ -821,9 +960,21 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * The hive will manage cells and drones using the v2 architecture.
    * Events from the hive are forwarded to the colony.
    *
+   * Async/Sync: Synchronous method (returns immediately).
+   *
+   * Error handling:
+   * - Throws Error if colony has been disposed
+   * - Throws Error if no repositories provided in config
+   * - Hive creation validates repositories at construction time
+   *
+   * Cleanup behavior:
+   * - Automatically sets up event forwarding from hive to colony
+   * - Event listeners are tracked for proper cleanup on hive removal
+   * - When hive is removed via removeHiveV2(), all listeners are cleaned up
+   *
    * @param config - Hive v2 configuration
    * @returns The created HiveV2 instance
-   * @throws {Error} If the colony has been disposed
+   * @throws {Error} If the colony has been disposed or hive validation fails
    *
    * @example
    * ```typescript
@@ -874,15 +1025,17 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
      *
      * Note: V2 drones have cellId instead of worktreeId.
      */
-    hive.on("cell:added", (cellInfo) => {
+    const cellAddedHandler = (cellInfo: import("./cell/types").CellInfo) => {
       this.emit("cell:added", cellInfo, hive.id);
-    });
+    };
+    hive.on("cell:added", cellAddedHandler);
 
-    hive.on("cell:removed", (cellId) => {
+    const cellRemovedHandler = (cellId: string) => {
       this.emit("cell:removed", cellId, hive.id);
-    });
+    };
+    hive.on("cell:removed", cellRemovedHandler);
 
-    hive.on("drone:spawned", (droneInfo) => {
+    const droneSpawnedHandler = (droneInfo: DroneInfo) => {
       this.emit("drone:hatched", {
         id: droneInfo.id,
         sessionId: droneInfo.sessionId,
@@ -897,25 +1050,41 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
         // V1 worktreeId is undefined for V2 drones
         worktreeId: undefined,
       });
-    });
+    };
+    hive.on("drone:spawned", droneSpawnedHandler);
 
-    hive.on("drone:retired", (droneId) => {
+    const droneRetiredHandler = (droneId: string) => {
       this.emit("drone:retired", droneId);
-    });
+    };
+    hive.on("drone:retired", droneRetiredHandler);
 
     // Forward task queue events from hive to colony
-    hive.on("task:queued", (task) => {
+    const taskQueuedHandler = (task: QueuedTask) => {
       this.emit("task:queued", task);
-    });
+    };
+    hive.on("task:queued", taskQueuedHandler);
 
-    hive.on("task:dequeued", (taskId) => {
+    const taskDequeuedHandler = (taskId: string) => {
       this.emit("task:dequeued", taskId, hive.id);
-    });
+    };
+    hive.on("task:dequeued", taskDequeuedHandler);
 
     // Forward error events from hive to colony
-    hive.on("error", (error) => {
+    const errorHandler = (error: Error) => {
       this.emit("error", error);
-    });
+    };
+    hive.on("error", errorHandler);
+
+    // Store cleanup functions for this hive
+    this._hiveV2Cleanups.set(hive.id, [
+      () => hive.off("cell:added", cellAddedHandler),
+      () => hive.off("cell:removed", cellRemovedHandler),
+      () => hive.off("drone:spawned", droneSpawnedHandler),
+      () => hive.off("drone:retired", droneRetiredHandler),
+      () => hive.off("task:queued", taskQueuedHandler),
+      () => hive.off("task:dequeued", taskDequeuedHandler),
+      () => hive.off("error", errorHandler),
+    ]);
 
     return hive;
   }
@@ -963,11 +1132,23 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * 2. Remove the hive from the colony's tracking
    * 3. Unsubscribe from hive events
    *
-   * Note: This does NOT retire drones - they will continue to exist but be orphaned.
-   * It's recommended to retire all drones before removing a hive.
+   * Async/Sync: Asynchronous method (returns Promise).
+   *
+   * Error handling:
+   * - Throws Error if hive not found
+   * - Throws Error if any cell is occupied by a drone
+   * - Cell detachment errors are propagated to caller
+   *
+   * Cleanup behavior:
+   * - DOES NOT automatically retire drones (they will be orphaned)
+   * - Detaches all cells, calling their cleanup methods
+   * - Removes all event listeners for this hive
+   * - Removes hive from colony tracking
+   *
+   * Note: It's recommended to retire all drones before removing a hive.
    *
    * @param hiveId - The hive ID to remove
-   * @throws {Error} If hive is not found or if cells cannot be detached
+   * @throws {Error} If hive is not found or if any cells are occupied
    *
    * @example
    * ```typescript
@@ -1002,7 +1183,16 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       }
     }
 
-    // Remove event listeners
+    // Call cleanup functions for this hive's event listeners
+    const cleanupFns = this._hiveV2Cleanups.get(hiveId);
+    if (cleanupFns) {
+      for (const cleanup of cleanupFns) {
+        cleanup();
+      }
+      this._hiveV2Cleanups.delete(hiveId);
+    }
+
+    // Remove all remaining listeners (safety net)
     hive.removeAllListeners();
 
     // Remove from tracking
@@ -1015,8 +1205,24 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
   /**
    * Dispose of the colony and clean up all resources.
-   * After disposal, the colony cannot be used.
+   *
+   * After disposal, the colony cannot be used. Any subsequent method calls
+   * will throw an error.
+   *
+   * Async/Sync: Synchronous method (returns immediately).
    * This operation is idempotent - calling multiple times is safe.
+   *
+   * Error handling:
+   * - Does not throw errors (safe to call anytime)
+   * - Silently returns if already disposed
+   *
+   * Cleanup behavior:
+   * - Sets disposed flag to prevent new operations
+   * - Removes all event listeners
+   * - Retires all active drones
+   * - Clears all V2 hives and their listeners
+   * - Clears all processing locks
+   * - Does NOT remove worktrees or hives from filesystem
    *
    * @example
    * ```typescript
@@ -1029,6 +1235,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     if (this._disposed) {
       return;
     }
+
+    // Set disposed flag FIRST to prevent any new operations from starting
     this._disposed = true;
 
     // Clean up event listeners
@@ -1044,6 +1252,16 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     this._drones.clear();
 
     // Clean up all V2 hives
+    for (const hiveId of this._hivesV2.keys()) {
+      const cleanupFns = this._hiveV2Cleanups.get(hiveId);
+      if (cleanupFns) {
+        for (const cleanup of cleanupFns) {
+          cleanup();
+        }
+      }
+    }
+    this._hiveV2Cleanups.clear();
+
     for (const hive of this._hivesV2.values()) {
       hive.removeAllListeners();
     }

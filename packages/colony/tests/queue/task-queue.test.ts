@@ -284,6 +284,192 @@ describe("InMemoryTaskQueue", () => {
     });
   });
 
+  describe("claimNextTask", () => {
+    it("should atomically claim the next pending task", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Task 2" }));
+
+      const task = await queue.claimNextTask("test-hive", "main");
+
+      expect(task).toBeDefined();
+      expect(task?.prompt).toBe("Task 1");
+      expect(task?.status).toBe("processing");
+
+      const info = await queue.getQueueInfo();
+      expect(info.processingCount).toBe(1);
+      expect(info.pendingCount).toBe(1);
+    });
+
+    it("should return null when no pending tasks exist", async () => {
+      const task = await queue.claimNextTask("test-hive", "main");
+      expect(task).toBeNull();
+    });
+
+    it("should return null when all tasks are already processing", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+      await queue.markProcessing(taskId);
+
+      const task = await queue.claimNextTask("test-hive", "main");
+      expect(task).toBeNull();
+    });
+
+    it("should skip tasks from different hive/repo", async () => {
+      await queue.enqueue(createTaskConfig({ hiveId: "other-hive", prompt: "Other" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Target" }));
+
+      const task = await queue.claimNextTask("test-hive", "main");
+
+      expect(task?.prompt).toBe("Target");
+    });
+
+    it("should emit task:processing event", async () => {
+      const listener = vi.fn();
+      queue.on("task:processing", listener);
+
+      await queue.enqueue(createTaskConfig());
+      const task = await queue.claimNextTask("test-hive", "main");
+
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(task?.id);
+    });
+
+    it("should prevent race conditions - only one claim succeeds", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+
+      // Simulate concurrent claims
+      const task1 = await queue.claimNextTask("test-hive", "main");
+      const task2 = await queue.claimNextTask("test-hive", "main");
+
+      expect(task1).toBeDefined();
+      expect(task1?.status).toBe("processing");
+      expect(task2).toBeNull(); // Second claim should fail since task is already processing
+    });
+
+    it("should claim tasks in priority order", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Low priority", priority: 1 }));
+      await queue.enqueue(createTaskConfig({ prompt: "High priority", priority: 10 }));
+      await queue.enqueue(createTaskConfig({ prompt: "Medium priority", priority: 5 }));
+
+      const task1 = await queue.claimNextTask("test-hive", "main");
+      expect(task1?.prompt).toBe("High priority");
+
+      const task2 = await queue.claimNextTask("test-hive", "main");
+      expect(task2?.prompt).toBe("Medium priority");
+
+      const task3 = await queue.claimNextTask("test-hive", "main");
+      expect(task3?.prompt).toBe("Low priority");
+    });
+
+    it("should return task and mark as processing atomically", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+
+      const task = await queue.claimNextTask("test-hive", "main");
+
+      // Verify task was returned with correct status
+      expect(task).toBeDefined();
+      expect(task?.status).toBe("processing");
+
+      // Verify task is now in processing state in the queue
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.status).toBe("processing");
+      expect(tasks[0]?.id).toBe(task?.id);
+    });
+
+    it("should return different tasks on consecutive calls", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Task 2" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Task 3" }));
+
+      const task1 = await queue.claimNextTask("test-hive", "main");
+      const task2 = await queue.claimNextTask("test-hive", "main");
+      const task3 = await queue.claimNextTask("test-hive", "main");
+
+      expect(task1?.prompt).toBe("Task 1");
+      expect(task2?.prompt).toBe("Task 2");
+      expect(task3?.prompt).toBe("Task 3");
+
+      // All should be different tasks
+      expect(task1?.id).not.toBe(task2?.id);
+      expect(task2?.id).not.toBe(task3?.id);
+      expect(task1?.id).not.toBe(task3?.id);
+    });
+
+    it("should return null on empty queue", async () => {
+      const task = await queue.claimNextTask("test-hive", "main");
+      expect(task).toBeNull();
+    });
+
+    it("should return tasks in priority order", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Low", priority: 1 }));
+      await queue.enqueue(createTaskConfig({ prompt: "High", priority: 10 }));
+      await queue.enqueue(createTaskConfig({ prompt: "Medium", priority: 5 }));
+      await queue.enqueue(createTaskConfig({ prompt: "Highest", priority: 100 }));
+
+      const task1 = await queue.claimNextTask("test-hive", "main");
+      const task2 = await queue.claimNextTask("test-hive", "main");
+      const task3 = await queue.claimNextTask("test-hive", "main");
+      const task4 = await queue.claimNextTask("test-hive", "main");
+
+      expect(task1?.prompt).toBe("Highest");
+      expect(task2?.prompt).toBe("High");
+      expect(task3?.prompt).toBe("Medium");
+      expect(task4?.prompt).toBe("Low");
+    });
+
+    it("should handle race condition with multiple concurrent claims", async () => {
+      // Add multiple tasks
+      await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Task 2" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Task 3" }));
+
+      // Simulate multiple processors trying to claim tasks concurrently
+      const [task1, task2, task3] = await Promise.all([
+        queue.claimNextTask("test-hive", "main"),
+        queue.claimNextTask("test-hive", "main"),
+        queue.claimNextTask("test-hive", "main"),
+      ]);
+
+      // All three should succeed and get different tasks
+      expect(task1).toBeDefined();
+      expect(task2).toBeDefined();
+      expect(task3).toBeDefined();
+
+      const taskIds = [task1?.id, task2?.id, task3?.id];
+      const uniqueIds = new Set(taskIds);
+      expect(uniqueIds.size).toBe(3); // All tasks should be unique
+
+      // All should be in processing state
+      expect(task1?.status).toBe("processing");
+      expect(task2?.status).toBe("processing");
+      expect(task3?.status).toBe("processing");
+
+      // No more tasks should be available
+      const task4 = await queue.claimNextTask("test-hive", "main");
+      expect(task4).toBeNull();
+    });
+
+    it("should only allow one processor to acquire same lock", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Single Task" }));
+
+      // Try to claim same task multiple times in sequence
+      const task1 = await queue.claimNextTask("test-hive", "main");
+      const task2 = await queue.claimNextTask("test-hive", "main");
+      const task3 = await queue.claimNextTask("test-hive", "main");
+
+      expect(task1).toBeDefined();
+      expect(task1?.status).toBe("processing");
+
+      // Second and third attempts should return null
+      expect(task2).toBeNull();
+      expect(task3).toBeNull();
+
+      // Verify only one task is processing
+      const info = await queue.getQueueInfo();
+      expect(info.processingCount).toBe(1);
+      expect(info.pendingCount).toBe(0);
+    });
+  });
+
   describe("markCompleted", () => {
     it("should mark a task as completed and remove it", async () => {
       const taskId = await queue.enqueue(createTaskConfig());
@@ -445,6 +631,135 @@ describe("InMemoryTaskQueue", () => {
       const error = new Error("Test error");
       const result = await queue.markFailed("non-existent-task", error);
       expect(result).toBe(false);
+    });
+
+    it("should complete full lifecycle: pending -> processing -> completed", async () => {
+      const taskId = await queue.enqueue(createTaskConfig({ prompt: "Lifecycle test" }));
+
+      // Initial state: pending
+      let tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.status).toBe("pending");
+      expect(tasks[0]?.id).toBe(taskId);
+
+      // Transition to processing
+      await queue.markProcessing(taskId);
+      tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.status).toBe("processing");
+
+      // Transition to completed (and remove from queue)
+      await queue.markCompleted(taskId);
+      tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+
+      // Verify info is updated
+      const info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(0);
+      expect(info.processingCount).toBe(0);
+      expect(info.totalCount).toBe(0);
+    });
+
+    it("should complete full lifecycle: pending -> processing -> failed", async () => {
+      const taskId = await queue.enqueue(createTaskConfig({ prompt: "Lifecycle test" }));
+
+      // Initial state: pending
+      let tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.status).toBe("pending");
+
+      // Transition to processing
+      await queue.markProcessing(taskId);
+      tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.status).toBe("processing");
+
+      // Transition to failed (and remove from queue)
+      const error = new Error("Task execution failed");
+      await queue.markFailed(taskId, error);
+      tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+
+      // Verify info is updated
+      const info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(0);
+      expect(info.processingCount).toBe(0);
+      expect(info.totalCount).toBe(0);
+    });
+
+    it("should handle cancelled task not getting claimed", async () => {
+      const taskId = await queue.enqueue(createTaskConfig({ prompt: "To be cancelled" }));
+
+      // Verify task is pending
+      let tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.status).toBe("pending");
+
+      // Cancel the task (remove it)
+      const removed = await queue.remove(taskId);
+      expect(removed).toBe(true);
+
+      // Try to claim - should return null as task is cancelled
+      const claimedTask = await queue.claimNextTask("test-hive", "main");
+      expect(claimedTask).toBeNull();
+
+      // Verify queue is empty
+      tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+    });
+
+    it("should prevent double processing of same task", async () => {
+      const taskId = await queue.enqueue(createTaskConfig({ prompt: "Single processing" }));
+
+      // Mark as processing first time
+      const result1 = await queue.markProcessing(taskId);
+      expect(result1).toBe(true);
+
+      // Try to mark as processing again
+      const result2 = await queue.markProcessing(taskId);
+      expect(result2).toBe(false);
+
+      // Verify still only one processing task
+      const info = await queue.getQueueInfo();
+      expect(info.processingCount).toBe(1);
+    });
+
+    it("should allow multiple tasks to transition independently", async () => {
+      const taskId1 = await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+      const taskId2 = await queue.enqueue(createTaskConfig({ prompt: "Task 2" }));
+      const taskId3 = await queue.enqueue(createTaskConfig({ prompt: "Task 3" }));
+
+      // All start as pending
+      let info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(3);
+      expect(info.processingCount).toBe(0);
+
+      // Transition task1 to processing
+      await queue.markProcessing(taskId1);
+      info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(2);
+      expect(info.processingCount).toBe(1);
+
+      // Transition task2 to processing
+      await queue.markProcessing(taskId2);
+      info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(1);
+      expect(info.processingCount).toBe(2);
+
+      // Complete task1
+      await queue.markCompleted(taskId1);
+      info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(1);
+      expect(info.processingCount).toBe(1);
+      expect(info.totalCount).toBe(2);
+
+      // Fail task2
+      await queue.markFailed(taskId2, new Error("Failed"));
+      info = await queue.getQueueInfo();
+      expect(info.pendingCount).toBe(1);
+      expect(info.processingCount).toBe(0);
+      expect(info.totalCount).toBe(1);
+
+      // Task3 should still be pending
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]?.id).toBe(taskId3);
+      expect(tasks[0]?.status).toBe("pending");
     });
   });
 

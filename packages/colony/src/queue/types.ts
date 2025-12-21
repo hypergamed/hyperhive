@@ -179,6 +179,16 @@ export interface TaskQueue {
   peek(hiveId: string, repositoryName: string): Promise<QueuedTask | undefined>;
 
   /**
+   * Atomically claims the next pending task by combining peek and markProcessing.
+   * This prevents race conditions where multiple processors try to claim the same task.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns The claimed task if one was available, null otherwise
+   */
+  claimNextTask(hiveId: string, repositoryName: string): Promise<QueuedTask | null>;
+
+  /**
    * Removes a specific task from the queue.
    *
    * @param taskId - The task ID

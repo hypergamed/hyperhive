@@ -104,12 +104,20 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
    *
    * @param hiveId - The hive ID to remove
    * @param options - Removal options
-   * @throws {HiveError} If hive has active worktrees and forceRemoveWorktrees is false
+   * @param options.forceRemoveWorktrees - If true, removes all worktrees in the hive
+   * @param options.silent - If true, silently returns if hive doesn't exist instead of throwing
+   * @throws {HiveError} If hive not found (unless silent), or if hive has active worktrees and forceRemoveWorktrees is false
    * @throws {AggregateError} If one or more worktree removals fail
    */
-  async removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void> {
+  async removeHive(
+    hiveId: string,
+    options?: { forceRemoveWorktrees?: boolean; silent?: boolean }
+  ): Promise<void> {
     const hive = this._hives.get(hiveId);
-    if (!hive) return;
+    if (!hive) {
+      if (options?.silent) return;
+      throw new HiveError(`Hive "${hiveId}" not found`, hiveId);
+    }
 
     const worktreeIds = this._worktreesByHive.get(hiveId) ?? new Set();
 
@@ -236,6 +244,7 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
    * Releases a worktree from a drone.
    *
    * @param droneId - The drone ID
+   * @throws {WorktreeError} If worktree is not actually assigned to this drone
    */
   releaseDroneFromWorktree(droneId: string): void {
     const worktreeId = this._worktreesByDrone.get(droneId);
@@ -243,6 +252,15 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
 
     const worktree = this._worktrees.get(worktreeId);
     if (worktree) {
+      // Verify worktree is actually assigned to this drone
+      if (worktree.droneId !== droneId) {
+        throw new WorktreeError(
+          `Worktree ${worktreeId} is not assigned to drone ${droneId}`,
+          worktree.hiveId,
+          worktree.repositoryName
+        );
+      }
+
       const updatedWorktree: Worktree = {
         ...worktree,
         droneId: undefined,

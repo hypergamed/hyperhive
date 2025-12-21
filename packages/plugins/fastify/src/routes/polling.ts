@@ -26,6 +26,7 @@ import type {
 } from "../types.js";
 import { getColony, createContext, normalizePrefix } from "../helpers/index.js";
 import { getPollingStateManager, PollingStateManager } from "../state/index.js";
+import { ErrorCodes, handleError } from "../errors.js";
 
 /**
  * Set up event listeners for a drone that accumulate events for polling.
@@ -222,13 +223,16 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
-        return reply.code(404).send({ error: "Drone not found" });
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
       }
 
       if (drone.status !== "idle") {
         return reply.code(409).send({
           error: `Drone is busy (status: ${drone.status})`,
-          code: "DRONE_BUSY",
+          code: ErrorCodes.DRONE_BUSY,
         });
       }
 
@@ -236,7 +240,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (stateManager.hasActiveOperation(drone.id)) {
         return reply.code(409).send({
           error: "Drone already has an active operation",
-          code: "OPERATION_EXISTS",
+          code: ErrorCodes.OPERATION_EXISTS,
         });
       }
 
@@ -290,7 +294,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
     if (!operation) {
       return reply.code(404).send({
         error: "No active operation for this drone",
-        code: "NO_OPERATION",
+        code: ErrorCodes.NO_OPERATION,
       });
     }
 
@@ -324,7 +328,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
     if (!operation) {
       return reply.code(404).send({
         error: "No active operation for this drone",
-        code: "NO_OPERATION",
+        code: ErrorCodes.NO_OPERATION,
       });
     }
 
@@ -361,7 +365,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (!operation) {
         return reply.code(404).send({
           error: "No active operation for this drone",
-          code: "NO_OPERATION",
+          code: ErrorCodes.NO_OPERATION,
         });
       }
 
@@ -369,7 +373,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (!ctx) {
         return reply.code(404).send({
           error: "Operation context not found",
-          code: "CONTEXT_NOT_FOUND",
+          code: ErrorCodes.CONTEXT_NOT_FOUND,
         });
       }
 
@@ -377,14 +381,14 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (!toolInput) {
         return reply.code(404).send({
           error: `No pending tool input with id: ${request.params.toolCallId}`,
-          code: "NOT_FOUND",
+          code: ErrorCodes.NOT_FOUND,
         });
       }
 
       if (toolInput.responded) {
         return reply.code(409).send({
           error: "Tool input already responded to",
-          code: "ALREADY_RESPONDED",
+          code: ErrorCodes.ALREADY_RESPONDED,
         });
       }
 
@@ -394,8 +398,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
         stateManager.removePendingInput(operation.id, request.params.toolCallId);
         return { success: true };
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to respond";
-        return reply.code(500).send({ error: message });
+        return handleError(reply, error, "Failed to respond to tool input");
       }
     }
   );
@@ -423,7 +426,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (!operation) {
         return reply.code(404).send({
           error: "No active operation for this drone",
-          code: "NO_OPERATION",
+          code: ErrorCodes.NO_OPERATION,
         });
       }
 
@@ -431,7 +434,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (!ctx) {
         return reply.code(404).send({
           error: "Operation context not found",
-          code: "CONTEXT_NOT_FOUND",
+          code: ErrorCodes.CONTEXT_NOT_FOUND,
         });
       }
 
@@ -439,14 +442,14 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
       if (!toolInput) {
         return reply.code(404).send({
           error: `No pending tool input with id: ${request.params.toolCallId}`,
-          code: "NOT_FOUND",
+          code: ErrorCodes.NOT_FOUND,
         });
       }
 
       if (toolInput.responded) {
         return reply.code(409).send({
           error: "Tool input already responded to",
-          code: "ALREADY_RESPONDED",
+          code: ErrorCodes.ALREADY_RESPONDED,
         });
       }
 
@@ -456,8 +459,7 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
         stateManager.removePendingInput(operation.id, request.params.toolCallId);
         return { success: true };
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to skip";
-        return reply.code(500).send({ error: message });
+        return handleError(reply, error, "Failed to skip tool input");
       }
     }
   );

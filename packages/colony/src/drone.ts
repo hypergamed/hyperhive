@@ -78,6 +78,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   private _inputTimeoutId: ReturnType<typeof setTimeout> | undefined;
   private _currentInputEventId: string | undefined;
 
+  // Lifecycle cleanup callback
+  private _onRetireCallback?: (droneId: string) => void;
+
   constructor(
     id: string,
     config: DroneConfig,
@@ -137,6 +140,16 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    */
   _setSessionIdForResume(sessionId: string): void {
     this._sessionId = sessionId;
+  }
+
+  /**
+   * Sets the onRetire callback that will be called when the drone is retired.
+   * This is used internally by AIColony to clean up drone references.
+   *
+   * @internal
+   */
+  setOnRetireCallback(callback: (droneId: string) => void): void {
+    this._onRetireCallback = callback;
   }
 
   /**
@@ -205,10 +218,17 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
           // Update history with timeout status
           if (this._historyStore) {
-            void this._historyStore.update(this.id, eventId, {
-              status: "timeout",
-              durationMs: Date.now() - startTime,
-            });
+            try {
+              void this._historyStore.update(this.id, eventId, {
+                status: "timeout",
+                durationMs: Date.now() - startTime,
+              });
+            } catch (historyError) {
+              this.emit(
+                "error",
+                historyError instanceof Error ? historyError : new Error(String(historyError))
+              );
+            }
           }
         }
       }, timeoutMs);
@@ -240,11 +260,18 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
           // Update history with response
           if (this._historyStore) {
-            void this._historyStore.update(this.id, eventId, {
-              status: "responded",
-              result,
-              durationMs: Date.now() - startTime,
-            });
+            try {
+              void this._historyStore.update(this.id, eventId, {
+                status: "responded",
+                result,
+                durationMs: Date.now() - startTime,
+              });
+            } catch (historyError) {
+              this.emit(
+                "error",
+                historyError instanceof Error ? historyError : new Error(String(historyError))
+              );
+            }
           }
         }
       },
@@ -261,10 +288,17 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
           // Update history with skipped status
           if (this._historyStore) {
-            void this._historyStore.update(this.id, eventId, {
-              status: "skipped",
-              durationMs: Date.now() - startTime,
-            });
+            try {
+              void this._historyStore.update(this.id, eventId, {
+                status: "skipped",
+                durationMs: Date.now() - startTime,
+              });
+            } catch (historyError) {
+              this.emit(
+                "error",
+                historyError instanceof Error ? historyError : new Error(String(historyError))
+              );
+            }
           }
         }
       },
@@ -275,17 +309,21 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
     // Record to history
     if (this._historyStore) {
-      const historyItem: ToolInputItem = {
-        type: "tool_input",
-        id: eventId,
-        droneId: this.id,
-        toolId,
-        tool: toolName,
-        input,
-        status: "pending",
-        timestamp,
-      };
-      void this._historyStore.append(historyItem);
+      try {
+        const historyItem: ToolInputItem = {
+          type: "tool_input",
+          id: eventId,
+          droneId: this.id,
+          toolId,
+          tool: toolName,
+          input,
+          status: "pending",
+          timestamp,
+        };
+        void this._historyStore.append(historyItem);
+      } catch (error) {
+        this.emit("error", error instanceof Error ? error : new Error(String(error)));
+      }
     }
 
     // Emit event
@@ -371,20 +409,26 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       throw new Error(`Cannot buzz while Drone is ${this._status}`);
     }
 
-    this._abortController = new AbortController();
+    // Store AbortController reference locally to prevent race with interrupt()
+    const abortController = new AbortController();
+    this._abortController = abortController;
     this._buzzStartTime = Date.now();
     this._totalInputTokens = 0;
     this._totalOutputTokens = 0;
 
     // Record user prompt to history
     if (this._historyStore) {
-      void this._historyStore.append({
-        type: "user",
-        id: generateId("msg"),
-        droneId: this.id,
-        content: prompt,
-        timestamp: new Date(),
-      });
+      try {
+        void this._historyStore.append({
+          type: "user",
+          id: generateId("msg"),
+          droneId: this.id,
+          content: prompt,
+          timestamp: new Date(),
+        });
+      } catch (error) {
+        this.emit("error", error instanceof Error ? error : new Error(String(error)));
+      }
     }
 
     this.setStatus("thinking");
@@ -418,8 +462,8 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       });
 
       for await (const message of response) {
-        // Check for abort
-        if (this._abortController.signal.aborted) {
+        // Check for abort using local reference (prevents race with interrupt())
+        if (abortController.signal.aborted) {
           break;
         }
 
@@ -536,13 +580,17 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
         // Record assistant message to history
         if (this._historyStore) {
-          void this._historyStore.append({
-            type: "assistant",
-            id: currentId,
-            droneId: this.id,
-            content: previousContent,
-            timestamp: previousMessage.timestamp,
-          });
+          try {
+            void this._historyStore.append({
+              type: "assistant",
+              id: currentId,
+              droneId: this.id,
+              content: previousContent,
+              timestamp: previousMessage.timestamp,
+            });
+          } catch (error) {
+            this.emit("error", error instanceof Error ? error : new Error(String(error)));
+          }
         }
       }
       // Reset for new message
@@ -594,8 +642,15 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    * Handles assistant messages (complete messages with content).
    */
   private handleAssistantMessage(msg: SdkMessage, ctx: MessageContext): void {
-    const contentBlocks = msg.message?.content;
-    if (!contentBlocks) return;
+    // Defensive check - even though type guard validates, be explicit about requirements
+
+    if (!msg.message) {
+      this.emit("error", new Error("Malformed SDK message: missing message field"));
+      return;
+    }
+
+    // After type narrowing, message.content is guaranteed to exist as an array
+    const contentBlocks = msg.message.content;
 
     // Handle message transition (emit previous message if new UUID)
     this.handleMessageTransition(msg.uuid, ctx);
@@ -639,15 +694,19 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
         // Record tool start to history
         if (this._historyStore) {
-          void this._historyStore.append({
-            type: "tool",
-            id: toolId,
-            droneId: this.id,
-            tool: toolName,
-            input,
-            status: "running",
-            timestamp,
-          });
+          try {
+            void this._historyStore.append({
+              type: "tool",
+              id: toolId,
+              droneId: this.id,
+              tool: toolName,
+              input,
+              status: "running",
+              timestamp,
+            });
+          } catch (error) {
+            this.emit("error", error instanceof Error ? error : new Error(String(error)));
+          }
         }
       }
     }
@@ -657,8 +716,15 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    * Handles streaming events (partial content).
    */
   private handleStreamEvent(msg: SdkMessage, ctx: MessageContext): void {
-    const delta = msg.event?.delta;
-    if (!delta) return;
+    if (!msg.event) {
+      this.emit("error", new Error("Malformed SDK stream event: missing event field"));
+      return;
+    }
+
+    const delta = msg.event.delta;
+    if (!delta) {
+      return;
+    }
 
     // Handle message transition (emit previous message if new UUID)
     this.handleMessageTransition(msg.uuid, ctx);
@@ -691,7 +757,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    */
   private handleUserMessage(msg: SdkMessage): void {
     const contentBlocks = msg.message?.content;
-    if (!contentBlocks) return;
+    if (!contentBlocks) {
+      return;
+    }
 
     for (const block of contentBlocks) {
       if (block.type === "tool_result" && block.tool_use_id) {
@@ -735,11 +803,15 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
     // Update tool in history with result
     if (this._historyStore) {
-      void this._historyStore.update(this.id, toolId, {
-        status: isError ? "error" : "success",
-        result,
-        durationMs,
-      });
+      try {
+        void this._historyStore.update(this.id, toolId, {
+          status: isError ? "error" : "success",
+          result,
+          durationMs,
+        });
+      } catch (error) {
+        this.emit("error", error instanceof Error ? error : new Error(String(error)));
+      }
     }
   }
 
@@ -781,6 +853,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       return;
     }
 
+    // Notify colony first (before cleanup) so it can remove this drone from tracking
+    this._onRetireCallback?.(this.id);
+
     // Interrupt any ongoing operations
     this.interrupt();
 
@@ -815,8 +890,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
    * Gets message history.
    *
    * @param options - Pagination options
+   * @returns Readonly array of assistant messages to prevent external modification
    */
-  getMessages(options?: { limit?: number; offset?: number }): AssistantMessage[] {
+  getMessages(options?: { limit?: number; offset?: number }): readonly AssistantMessage[] {
     const { limit, offset = 0 } = options ?? {};
     const messages = this._messages.slice(offset);
     return limit ? messages.slice(0, limit) : messages;

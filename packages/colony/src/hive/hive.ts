@@ -294,8 +294,8 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
     this.createdAt = new Date();
     this.metadata = config.metadata ?? {};
 
-    // Determine worktree base directory
-    const firstRepo = this.repositories[0];
+    // Determine worktree base directory with proper type safety
+    const [firstRepo] = config.repositories;
     if (!firstRepo) {
       throw new Error("Hive must have at least one repository");
     }
@@ -418,18 +418,36 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
   // ===========================================================================
 
   /**
-   * Spawn a drone in a cell.
+   * Spawns a new drone in the specified cell.
    *
-   * This method will:
-   * 1. Get the cell by cellId
-   * 2. Validate the cell is idle (not occupied)
-   * 3. Create a new Drone instance with the cell's working directory
-   * 4. Call cell.occupy(droneId) to mark the cell as occupied
-   * 5. Store the drone and emit a "drone:spawned" event
+   * This method performs the following steps:
+   * 1. Validates the cell exists and is idle (not occupied)
+   * 2. Atomically marks the cell as occupied by the new drone
+   * 3. Creates a Drone instance with the cell's working directory
+   * 4. Stores the drone and emits a "drone:spawned" event
+   *
+   * Async/Sync: This is a synchronous method. The drone is created immediately.
+   *
+   * Error handling:
+   * - Throws HiveError if cell not found or already occupied
+   * - On drone creation failure, automatically releases cell and cleans up
+   * - All errors are thrown immediately (not emitted)
+   *
+   * Cleanup behavior:
+   * - If drone creation fails after cell occupation, the cell is automatically released
+   * - The drone is removed from internal maps on failure
+   * - Original error is preserved and rethrown after cleanup
    *
    * @param config - Drone spawn configuration
    * @returns The spawned drone
-   * @throws {HiveError} If cell is not found, not idle, or spawn fails
+   * @throws {HiveError} If cell is not found, already occupied, or spawn fails
+   *
+   * @example
+   * ```typescript
+   * const drone = hive.spawnDrone({ cellId: 'cell_123' });
+   * drone.on('complete', () => hive.retireDrone(drone.id));
+   * await drone.buzz('Implement feature X');
+   * ```
    */
   spawnDrone(config: DroneSpawnConfig): Drone {
     const cell = this._cells.get(config.cellId);
@@ -438,28 +456,10 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
     }
 
     const droneId = `drone_${crypto.randomUUID()}`;
-    const workingDirectory = cell.getWorkingDirectory();
-
-    // Create drone configuration
-    const droneConfig = {
-      cwd: workingDirectory,
-      hiveId: this.id,
-      cellId: config.cellId,
-      model: config.model,
-      systemPrompt: config.systemPrompt,
-      tools: config.tools,
-      permissionMode: config.permissionMode,
-      maxThinkingTokens: config.maxThinkingTokens,
-      agents: config.agents,
-      mcpServers: config.mcpServers,
-      metadata: config.metadata,
-      interactiveTools: config.interactiveTools,
-      onToolInput: config.onToolInput,
-      inputTimeoutMs: config.inputTimeoutMs,
-    };
 
     try {
-      // Atomically mark cell as occupied
+      // Atomically mark cell as occupied BEFORE accessing cell properties
+      // This ensures no other operation can access the cell between occupation check and state change
       if (!cell.tryOccupy(droneId)) {
         throw new HiveError(
           `Cannot spawn drone: cell ${config.cellId} is not idle (status: ${cell.status})`,
@@ -467,10 +467,31 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
         );
       }
 
+      // Get working directory AFTER successful occupation
+      const workingDirectory = cell.getWorkingDirectory();
+
+      // Create drone configuration
+      const droneConfig = {
+        cwd: workingDirectory,
+        hiveId: this.id,
+        cellId: config.cellId,
+        model: config.model,
+        systemPrompt: config.systemPrompt,
+        tools: config.tools,
+        permissionMode: config.permissionMode,
+        maxThinkingTokens: config.maxThinkingTokens,
+        agents: config.agents,
+        mcpServers: config.mcpServers,
+        metadata: config.metadata,
+        interactiveTools: config.interactiveTools,
+        onToolInput: config.onToolInput,
+        inputTimeoutMs: config.inputTimeoutMs,
+      };
+
       // Create drone
       const drone = new Drone(droneId, droneConfig, this._colonyDefaults, this._historyStore);
 
-      // Store drone
+      // Store drone in maps
       this._drones.set(droneId, drone);
       this._droneToCell.set(droneId, config.cellId);
 
@@ -490,7 +511,12 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
 
       return drone;
     } catch (error) {
+      // Clean up drone from maps if it was added
+      this._drones.delete(droneId);
+      this._droneToCell.delete(droneId);
+
       // If we occupied the cell, release it
+      // Verify this drone actually occupied the cell before releasing
       if (cell.isOccupied() && cell.droneId === droneId) {
         try {
           cell.release();

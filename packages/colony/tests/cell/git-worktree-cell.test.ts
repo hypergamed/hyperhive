@@ -46,6 +46,21 @@ class MockGitWorktreeCell extends EventEmitter implements Cell {
     gitExecutor?: (cmd: string) => Promise<GitCommandResult>
   ) {
     super();
+
+    // Validate branch names to prevent command injection (matching real implementation)
+    if (config.branch) {
+      this.validateBranchName(config.branch, "branch");
+    }
+    if (config.newBranch) {
+      this.validateBranchName(config.newBranch, "newBranch");
+    }
+    if (config.baseBranch) {
+      this.validateBranchName(config.baseBranch, "baseBranch");
+    }
+    if (config.suffix) {
+      this.validateBranchName(config.suffix, "suffix");
+    }
+
     this.id = id;
     this.createdAt = new Date();
     this._config = config;
@@ -289,6 +304,19 @@ class MockGitWorktreeCell extends EventEmitter implements Cell {
       stdout: "Success",
       stderr: "",
     };
+  }
+
+  /**
+   * Validate that a branch name doesn't contain dangerous shell metacharacters.
+   * Matches the implementation in the real GitWorktreeCell.
+   */
+  private validateBranchName(branchName: string, fieldName: string): void {
+    const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+    if (dangerousChars.test(branchName)) {
+      throw new Error(
+        `Invalid ${fieldName}: "${branchName}" contains dangerous shell metacharacters`
+      );
+    }
   }
 }
 
@@ -727,6 +755,173 @@ describe("GitWorktreeCell", () => {
 
       await expect(cell.detach()).resolves.toBeUndefined();
       expect(cell.status).toBe("pending");
+    });
+  });
+
+  describe("Security - Command Injection Prevention", () => {
+    it("should reject branch name with semicolon", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main; rm -rf /" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid branch");
+    });
+
+    it("should reject newBranch with pipe character", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", newBranch: "feat | malicious" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid newBranch");
+    });
+
+    it("should reject baseBranch with command substitution", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", newBranch: "feature", baseBranch: "main`whoami`" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid baseBranch");
+    });
+
+    it("should reject suffix with shell metacharacters", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main", suffix: "test$(id)" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid suffix");
+    });
+
+    it("should accept valid branch names with slashes and dashes", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "feature/my-feature-branch" },
+            gitExecutorMock
+          )
+      ).not.toThrow();
+    });
+
+    it("should reject branch with ampersand", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main && malicious" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid branch");
+    });
+
+    it("should reject newBranch with dollar sign", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", newBranch: "feat$VAR" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid newBranch");
+    });
+
+    it("should reject suffix with backslash", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main", suffix: "test\\escape" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid suffix");
+    });
+
+    it("should reject branch with angle brackets", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main>output" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid branch");
+    });
+
+    it("should reject newBranch with single quote", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", newBranch: "feat'quoted" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid newBranch");
+    });
+
+    it("should reject newBranch with double quote", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", newBranch: 'feat"quoted' },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid newBranch");
+    });
+
+    it("should reject branch with newline", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main\nmalicious" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid branch");
+    });
+
+    it("should reject suffix with tab character", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main", suffix: "test\ttab" },
+            gitExecutorMock
+          )
+      ).toThrow("Invalid suffix");
+    });
+
+    it("should accept valid feature branch names", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "feature/JIRA-123-my-awesome-feature" },
+            gitExecutorMock
+          )
+      ).not.toThrow();
+    });
+
+    it("should accept valid suffix with hyphens and underscores", () => {
+      expect(
+        () =>
+          new MockGitWorktreeCell(
+            "cell-1",
+            { repository: "test-repo", branch: "main", suffix: "test-suffix_123" },
+            gitExecutorMock
+          )
+      ).not.toThrow();
     });
   });
 

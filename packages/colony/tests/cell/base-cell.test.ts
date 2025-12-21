@@ -621,4 +621,108 @@ describe("BaseCell", () => {
       expect(releasedHandler).toHaveBeenNthCalledWith(2, "drone-2");
     });
   });
+
+  describe("Cell occupation race condition prevention", () => {
+    beforeEach(async () => {
+      await cell.attach(mockContext);
+    });
+
+    it("should handle concurrent tryOccupy calls atomically", () => {
+      // Simulate concurrent calls (JavaScript is single-threaded but we can test atomicity)
+      const result1 = cell.tryOccupy("drone-1");
+      const result2 = cell.tryOccupy("drone-2");
+      const result3 = cell.tryOccupy("drone-3");
+
+      // Only first call should succeed
+      expect(result1).toBe(true);
+      expect(result2).toBe(false);
+      expect(result3).toBe(false);
+
+      // Cell should be occupied by first drone
+      expect(cell.droneId).toBe("drone-1");
+      expect(cell.isOccupied()).toBe(true);
+    });
+
+    it("should prevent race between tryOccupy and occupy", () => {
+      const tryResult = cell.tryOccupy("drone-1");
+      expect(tryResult).toBe(true);
+
+      // Now try to occupy with a different drone - should fail
+      expect(() => {
+        cell.occupy("drone-2");
+      }).toThrow(/cell is not idle/);
+
+      // Original drone should still occupy the cell
+      expect(cell.droneId).toBe("drone-1");
+    });
+
+    it("should handle rapid sequential tryOccupy/release cycles", () => {
+      // First cycle
+      expect(cell.tryOccupy("drone-1")).toBe(true);
+      cell.release();
+
+      // Second cycle
+      expect(cell.tryOccupy("drone-2")).toBe(true);
+      cell.release();
+
+      // Third cycle
+      expect(cell.tryOccupy("drone-3")).toBe(true);
+
+      // Final state should be third drone
+      expect(cell.droneId).toBe("drone-3");
+      expect(cell.isOccupied()).toBe(true);
+    });
+  });
+
+  describe("reset() method", () => {
+    it("should reset cell from error state to pending", async () => {
+      await cell.attach(mockContext);
+      cell.setErrorStatus();
+
+      expect(cell.status).toBe("error");
+
+      // detach() doesn't work on error status cells, so we need to manually clear hiveId
+      // This simulates what would happen in a real scenario where detach fails
+      // and the cell is left in error state but detached
+      (cell as unknown as { _hiveId: string | undefined })._hiveId = undefined;
+
+      cell.reset();
+
+      expect(cell.status).toBe("pending");
+      expect(cell.isAttached()).toBe(false);
+    });
+
+    it("should throw when trying to reset cell not in error state", async () => {
+      expect(() => {
+        cell.reset();
+      }).toThrow(/Can only reset cells in error state/);
+
+      await cell.attach(mockContext);
+      expect(() => {
+        cell.reset();
+      }).toThrow(/Can only reset cells in error state/);
+    });
+
+    it("should throw when trying to reset attached cell", async () => {
+      await cell.attach(mockContext);
+      cell.setErrorStatus();
+
+      expect(() => {
+        cell.reset();
+      }).toThrow(/Cannot reset attached cells/);
+    });
+
+    it("should allow reset after clearing hiveId from error cell", async () => {
+      await cell.attach(mockContext);
+      cell.setErrorStatus();
+
+      // Manually clear hiveId to simulate cleanup after error
+      (cell as unknown as { _hiveId: string | undefined })._hiveId = undefined;
+
+      expect(() => {
+        cell.reset();
+      }).not.toThrow();
+      expect(cell.status).toBe("pending");
+    });
+  });
 });

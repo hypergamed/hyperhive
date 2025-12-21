@@ -104,6 +104,16 @@ export class LocalCell extends BaseCell {
   public async executeCommand(cmd: string, options?: ExecOptions): Promise<CommandResult> {
     this.ensureAttached();
 
+    // Validate timeout parameter
+    if (options?.timeout !== undefined) {
+      if (options.timeout < 0) {
+        throw new Error("Timeout must be non-negative");
+      }
+      if (options.timeout > 600000) {
+        throw new Error("Timeout exceeds maximum allowed (600000ms)");
+      }
+    }
+
     const cwd = options?.cwd !== undefined ? this.validatePath(options.cwd) : this._path;
     const env = options?.env !== undefined ? { ...process.env, ...options.env } : process.env;
     const timeout = options?.timeout;
@@ -124,7 +134,24 @@ export class LocalCell extends BaseCell {
     } catch (error) {
       // exec throws on non-zero exit codes
       if (error && typeof error === "object" && "code" in error) {
-        const execError = error as { code?: number; stdout?: string; stderr?: string };
+        const execError = error as {
+          code?: number;
+          stdout?: string;
+          stderr?: string;
+          killed?: boolean;
+          signal?: string;
+        };
+
+        // Handle timeout errors with standard exit code 124
+        if (execError.killed && execError.signal === "SIGTERM") {
+          return {
+            exitCode: 124, // Standard timeout exit code
+            stdout: execError.stdout ?? "",
+            stderr: `Command timed out\n${execError.stderr ?? ""}`,
+            success: false,
+          };
+        }
+
         return {
           exitCode: execError.code ?? 1,
           stdout: execError.stdout ?? "",
@@ -133,7 +160,7 @@ export class LocalCell extends BaseCell {
         };
       }
 
-      // Other errors (e.g., timeout, spawn failure)
+      // Other errors (e.g., spawn failure)
       throw new Error(`Failed to execute command: ${cmd}`, { cause: error });
     }
   }

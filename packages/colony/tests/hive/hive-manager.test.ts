@@ -175,9 +175,18 @@ describe("HiveManager", () => {
       expect(listener).toHaveBeenCalledWith("test-hive");
     });
 
-    it("should be no-op if hive not found", async () => {
-      // removeHive silently returns if hive doesn't exist
-      await expect(hiveManager.removeHive("non-existent")).resolves.toBeUndefined();
+    it("should throw if hive not found by default", async () => {
+      await expect(hiveManager.removeHive("non-existent")).rejects.toThrow(HiveError);
+      await expect(hiveManager.removeHive("non-existent")).rejects.toThrow(
+        'Hive "non-existent" not found'
+      );
+    });
+
+    it("should be no-op if hive not found with silent option", async () => {
+      // removeHive silently returns if hive doesn't exist when silent is true
+      await expect(
+        hiveManager.removeHive("non-existent", { silent: true })
+      ).resolves.toBeUndefined();
     });
 
     it("should throw if hive has active worktrees without force", async () => {
