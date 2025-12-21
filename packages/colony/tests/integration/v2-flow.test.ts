@@ -865,4 +865,303 @@ describe("V2 Architecture Integration Tests", () => {
       expect(colony.getHiveV2(hive.id)).toBeUndefined();
     });
   });
+
+  describe("Concurrent Operations", () => {
+    it("should handle multiple drones working in parallel on different cells", async () => {
+      const colony = new AIColony();
+      const tempDir = await createTempDir("concurrent");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "Concurrent Test Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      // Create 3 cells
+      const cell1 = new LocalCell({ path: tempDir });
+      const cell2 = new LocalCell({ path: tempDir });
+      const cell3 = new LocalCell({ path: tempDir });
+      await Promise.all([hive.addCell(cell1), hive.addCell(cell2), hive.addCell(cell3)]);
+
+      expect(hive.listCells()).toHaveLength(3);
+
+      // Spawn 3 drones in parallel
+      const drone1 = hive.spawnDrone({ cellId: cell1.id });
+      const drone2 = hive.spawnDrone({ cellId: cell2.id });
+      const drone3 = hive.spawnDrone({ cellId: cell3.id });
+
+      expect(hive.listDrones()).toHaveLength(3);
+
+      // Buzz all drones concurrently
+      const buzzResults = await Promise.all([
+        drone1.buzz("Task 1"),
+        drone2.buzz("Task 2"),
+        drone3.buzz("Task 3"),
+      ]);
+
+      // All should complete successfully
+      expect(buzzResults).toHaveLength(3);
+      expect(drone1.status).toBe("idle");
+      expect(drone2.status).toBe("idle");
+      expect(drone3.status).toBe("idle");
+
+      // Retire all drones
+      await Promise.all([
+        hive.retireDrone(drone1.id),
+        hive.retireDrone(drone2.id),
+        hive.retireDrone(drone3.id),
+      ]);
+
+      expect(hive.listDrones()).toHaveLength(0);
+      expect(hive.listCells()).toHaveLength(3); // Manual cleanup
+    });
+
+    it("should allow cell reuse after drone retirement", async () => {
+      const colony = new AIColony();
+      const tempDir = await createTempDir("cell-reuse");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "Cell Reuse Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      const cell = new LocalCell({ path: tempDir });
+      await hive.addCell(cell);
+
+      // First drone
+      const drone1 = hive.spawnDrone({ cellId: cell.id });
+      expect(cell.isOccupied()).toBe(true);
+      await drone1.buzz("First task");
+      await hive.retireDrone(drone1.id);
+      expect(cell.isIdle()).toBe(true);
+
+      // Second drone - reusing same cell
+      const drone2 = hive.spawnDrone({ cellId: cell.id });
+      expect(cell.isOccupied()).toBe(true);
+      expect(drone2.id).not.toBe(drone1.id);
+      await drone2.buzz("Second task");
+      await hive.retireDrone(drone2.id);
+
+      // Cell should still be available
+      expect(cell.isIdle()).toBe(true);
+      expect(hive.listCells()).toHaveLength(1);
+    });
+  });
+
+  describe("Error Recovery", () => {
+    it("should handle buzz() failure mid-task", async () => {
+      setGlobalSdkQuery(
+        createMockSdkQuery([
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "stream_event",
+            uuid: "msg-1",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text: "Starting" } },
+          },
+        ])
+      );
+
+      const colony = new AIColony();
+      const tempDir = await createTempDir("error-recovery");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "Error Recovery Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      const cell = new LocalCell({ path: tempDir });
+      await hive.addCell(cell);
+
+      const drone = hive.spawnDrone({ cellId: cell.id });
+      const errorHandler = vi.fn();
+      drone.on("error", errorHandler);
+
+      // First buzz completes (SDK yields only partial content)
+      await drone.buzz("Task that completes partially");
+
+      // Drone should be in idle state after buzz
+      expect(drone.status).toBe("idle");
+      expect(cell.isOccupied()).toBe(true);
+
+      // Should be able to buzz again
+      setGlobalSdkQuery(
+        createMockSdkQuery([
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "assistant",
+            uuid: "msg-2",
+            message: { content: [{ type: "text", text: "Recovery successful" }] },
+          },
+        ])
+      );
+
+      await drone.buzz("Recovery task");
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should allow queue to continue after drone error", async () => {
+      setGlobalSdkQuery(
+        createMockSdkQuery([
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "result",
+            is_error: true,
+            errors: ["Simulated error"],
+          },
+        ])
+      );
+
+      const colony = new AIColony();
+      const tempDir = await createTempDir("queue-recovery");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "Queue Recovery Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      const cell = new LocalCell({ path: tempDir });
+      await hive.addCell(cell);
+
+      const drone = hive.spawnDrone({ cellId: cell.id });
+      const errorHandler = vi.fn();
+      drone.on("error", errorHandler);
+
+      // Buzz should trigger error
+      await drone.buzz("Task that fails");
+
+      // Error event should be emitted
+      expect(errorHandler).toHaveBeenCalled();
+      expect(cell.isOccupied()).toBe(true);
+
+      // Retire the error drone
+      await hive.retireDrone(drone.id, false);
+      expect(cell.isIdle()).toBe(true);
+
+      // Should be able to spawn new drone in same cell
+      setGlobalSdkQuery(
+        createMockSdkQuery([
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "assistant",
+            uuid: "msg-1",
+            message: { content: [{ type: "text", text: "Success" }] },
+          },
+        ])
+      );
+
+      const newDrone = hive.spawnDrone({ cellId: cell.id });
+      await newDrone.buzz("Recovery task");
+      expect(newDrone.status).toBe("idle");
+    });
+  });
+
+  describe("Complex Scenarios", () => {
+    it("should handle rapid drone spawn/retire cycles", async () => {
+      const colony = new AIColony();
+      const tempDir = await createTempDir("rapid-cycles");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "Rapid Cycle Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      const cell = new LocalCell({ path: tempDir });
+      await hive.addCell(cell);
+
+      // Spawn and retire 10 drones rapidly
+      for (let i = 0; i < 10; i++) {
+        const drone = hive.spawnDrone({ cellId: cell.id });
+        expect(cell.isOccupied()).toBe(true);
+        await drone.buzz(`Task ${String(i + 1)}`);
+        await hive.retireDrone(drone.id);
+        expect(cell.isIdle()).toBe(true);
+      }
+
+      // Cell should still be available after all cycles
+      expect(hive.listCells()).toHaveLength(1);
+      expect(cell.isIdle()).toBe(true);
+    });
+
+    it("should handle cell removal after all drones retired", async () => {
+      const colony = new AIColony();
+      const tempDir = await createTempDir("cell-removal");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "Cell Removal Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      const cell1 = new LocalCell({ path: tempDir });
+      const cell2 = new LocalCell({ path: tempDir });
+      await hive.addCell(cell1);
+      await hive.addCell(cell2);
+
+      // Use both cells
+      const drone1 = hive.spawnDrone({ cellId: cell1.id });
+      const drone2 = hive.spawnDrone({ cellId: cell2.id });
+
+      await drone1.buzz("Task 1");
+      await drone2.buzz("Task 2");
+
+      await hive.retireDrone(drone1.id);
+      await hive.retireDrone(drone2.id);
+
+      expect(hive.listCells()).toHaveLength(2);
+
+      // Remove one cell
+      await hive.removeCell(cell1.id);
+      expect(hive.listCells()).toHaveLength(1);
+
+      // Should be able to use remaining cell
+      const drone3 = hive.spawnDrone({ cellId: cell2.id });
+      await drone3.buzz("Task 3");
+      expect(drone3.status).toBe("idle");
+    });
+
+    it("should preserve cell state across multiple drone sessions", async () => {
+      const colony = new AIColony();
+      const tempDir = await createTempDir("state-preservation");
+      tempDirs.push(tempDir);
+
+      const hive = colony.createHive({
+        name: "State Preservation Hive",
+        repositories: [{ name: "main", path: tempDir }],
+        cleanupPolicy: "manual",
+      });
+
+      const cell = new LocalCell({ path: tempDir });
+      await hive.addCell(cell);
+
+      // First drone writes a file
+      const drone1 = hive.spawnDrone({ cellId: cell.id });
+      await cell.writeFile("shared.txt", "Data from drone 1");
+      await hive.retireDrone(drone1.id);
+
+      // Second drone reads the file
+      const drone2 = hive.spawnDrone({ cellId: cell.id });
+      const content = await cell.readFile("shared.txt");
+      expect(content).toBe("Data from drone 1");
+
+      // Second drone modifies the file
+      await cell.writeFile("shared.txt", "Data from drone 2");
+      await hive.retireDrone(drone2.id);
+
+      // Third drone verifies modification
+      const drone3 = hive.spawnDrone({ cellId: cell.id });
+      const finalContent = await cell.readFile("shared.txt");
+      expect(finalContent).toBe("Data from drone 2");
+      await hive.retireDrone(drone3.id);
+    });
+  });
 });

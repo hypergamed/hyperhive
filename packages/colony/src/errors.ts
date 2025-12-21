@@ -128,6 +128,17 @@ export class ConfigError extends HyperhiveError {
 }
 
 /**
+ * Error thrown when a drone operation is interrupted.
+ * This can occur when interrupt() is called during an active buzz() operation.
+ */
+export class InterruptError extends HyperhiveError {
+  constructor(message = "Operation interrupted") {
+    super(message);
+    this.name = "InterruptError";
+  }
+}
+
+/**
  * Error codes for common SDK errors.
  */
 export const ErrorCodes = {

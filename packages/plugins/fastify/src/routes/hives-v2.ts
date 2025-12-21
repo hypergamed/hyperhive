@@ -61,6 +61,7 @@ function hiveV2RoutesPluginImpl(
             repositories: {
               type: "array",
               minItems: 1,
+              maxItems: 50,
               items: {
                 type: "object",
                 required: ["name"],
@@ -104,7 +105,18 @@ function hiveV2RoutesPluginImpl(
         return await reply.code(201).send(hive.getInfo());
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to create hive";
-        return await reply.code(400).send({ error: message });
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
+        return await reply.code(500).send({ error: message });
       }
     }
   );
@@ -196,6 +208,17 @@ function hiveV2RoutesPluginImpl(
         return await reply.code(201).send(cell.getInfo());
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to add cell";
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
         return await reply.code(500).send({ error: message });
       }
     }
@@ -328,6 +351,17 @@ function hiveV2RoutesPluginImpl(
         return await reply.code(201).send(response);
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to spawn drone";
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
         return await reply.code(500).send({ error: message });
       }
     }
@@ -387,6 +421,17 @@ function hiveV2RoutesPluginImpl(
         return { success: true };
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to retire drone";
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return reply.code(400).send({ error: message });
+        }
         return reply.code(500).send({ error: message });
       }
     }

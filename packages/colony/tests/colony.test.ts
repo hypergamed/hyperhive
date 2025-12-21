@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from "vitest";
+import { tmpdir } from "os";
+import { join } from "path";
+import { mkdir, rm } from "fs/promises";
 import { AIColony } from "../src/colony";
 import { Drone } from "../src/drone";
 import {
@@ -6,6 +9,8 @@ import {
   createMockSdkQuery,
 } from "../src/sdk-adapters/claude-agent-sdk-adapter";
 import type { WorktreeManager, Worktree, WorktreeConfig } from "../src/hive/types";
+import { LocalCell } from "../src/cell/local-cell";
+import type { DroneInstance } from "../src/types";
 
 interface MockWorktreeManager {
   manager: WorktreeManager;
@@ -449,6 +454,189 @@ describe("AIColony", () => {
       expect(drones).toHaveLength(1);
       expect(drones[0]?.id).not.toBe(firstDroneId);
     });
+
+    it("should not start multiple processors for concurrent enqueue calls", async () => {
+      const { manager, createMock } = createMockWorktreeManager();
+      const colony = new AIColony({
+        worktreeManager: manager,
+      });
+
+      // Register a hive
+      colony.registerHive({
+        id: "test-hive",
+        name: "Test Hive",
+        repositories: [{ name: "main", path: "/code/project" }],
+      });
+
+      // Enqueue multiple tasks concurrently
+      const taskPromises = [
+        colony.enqueueTask({
+          hiveId: "test-hive",
+          repositoryName: "main",
+          worktreeConfig: { repositoryName: "main", newBranch: "feat/task1" },
+          droneConfig: { model: "sonnet" },
+          prompt: "Task 1",
+        }),
+        colony.enqueueTask({
+          hiveId: "test-hive",
+          repositoryName: "main",
+          worktreeConfig: { repositoryName: "main", newBranch: "feat/task2" },
+          droneConfig: { model: "sonnet" },
+          prompt: "Task 2",
+        }),
+        colony.enqueueTask({
+          hiveId: "test-hive",
+          repositoryName: "main",
+          worktreeConfig: { repositoryName: "main", newBranch: "feat/task3" },
+          droneConfig: { model: "sonnet" },
+          prompt: "Task 3",
+        }),
+      ];
+
+      await Promise.all(taskPromises);
+
+      // Give async processing time to start
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Only one drone should be created despite concurrent enqueues
+      const drones = colony.listDrones();
+      expect(drones).toHaveLength(1);
+
+      // Only one worktree should have been created
+      expect(createMock).toHaveBeenCalledTimes(1);
+
+      // Two tasks should still be pending
+      const tasks = await colony.getQueuedTasks();
+      const pendingTasks = tasks.filter((t) => t.status === "pending");
+      expect(pendingTasks).toHaveLength(2);
+    });
+
+    it("should release processing lock after task completion", async () => {
+      const { manager } = createMockWorktreeManager();
+      const colony = new AIColony({
+        worktreeManager: manager,
+      });
+
+      // Register a hive
+      colony.registerHive({
+        id: "test-hive",
+        name: "Test Hive",
+        repositories: [{ name: "main", path: "/code/project" }],
+      });
+
+      // Enqueue a task
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/test" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Test task",
+      });
+
+      // Give async processing time to start
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Get the drone
+      const drones = colony.listDrones();
+      expect(drones).toHaveLength(1);
+      const droneId = drones[0]?.id;
+
+      // Retire the drone to trigger lock release
+      if (droneId) {
+        colony.retire(droneId);
+      }
+
+      // Give time for cleanup
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Enqueue another task - should succeed if lock was released
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/test2" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Second test task",
+      });
+
+      // Give async processing time
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // New drone should be created
+      const newDrones = colony.listDrones();
+      expect(newDrones).toHaveLength(1);
+      expect(newDrones[0]?.id).not.toBe(droneId);
+    });
+
+    it("should release processing lock on error", async () => {
+      const { manager, createMock } = createMockWorktreeManager();
+      const colony = new AIColony({
+        worktreeManager: manager,
+      });
+
+      // Register a hive
+      colony.registerHive({
+        id: "test-hive",
+        name: "Test Hive",
+        repositories: [{ name: "main", path: "/code/project" }],
+      });
+
+      // Track errors
+      const errors: unknown[] = [];
+      const errorHandler = (error: unknown): void => {
+        errors.push(error);
+      };
+      colony.on("error", errorHandler);
+
+      // Create a mock that will fail on second call
+      createMock.mockRejectedValueOnce(new Error("Worktree creation failed"));
+
+      // Enqueue a task that will fail
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/failing" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Failing task",
+      });
+
+      // Give async processing time to fail
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // No drone should be created due to error
+      expect(colony.listDrones()).toHaveLength(0);
+
+      // Reset the mock to succeed
+      createMock.mockImplementation(
+        (hiveId: string, _repoPath: string, baseDir: string, config: WorktreeConfig) => {
+          const worktree: Worktree = {
+            id: "wt_recovery",
+            hiveId,
+            repositoryName: config.repositoryName,
+            path: `${baseDir}/${config.repositoryName}-recovery`,
+            branch: config.newBranch ?? config.branch ?? "main",
+            status: "ready",
+            createdAt: new Date(),
+          };
+          return Promise.resolve({ success: true, worktree });
+        }
+      );
+
+      // Enqueue another task - should succeed if lock was released after error
+      await colony.enqueueTask({
+        hiveId: "test-hive",
+        repositoryName: "main",
+        worktreeConfig: { repositoryName: "main", newBranch: "feat/recovery" },
+        droneConfig: { model: "sonnet" },
+        prompt: "Recovery task",
+      });
+
+      // Give async processing time
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // New drone should be created
+      const drones = colony.listDrones();
+      expect(drones).toHaveLength(1);
+    });
   });
 
   describe("V2 Hive Management", () => {
@@ -577,6 +765,68 @@ describe("AIColony", () => {
       void (retiredDroneId && true);
     });
 
+    it("should include hiveId in V2 drone:hatched event", async () => {
+      // Create temporary directory for LocalCell
+      const tempDir = join(tmpdir(), `hyperhive-test-${String(Date.now())}`);
+      await mkdir(tempDir, { recursive: true });
+
+      try {
+        const colony = new AIColony();
+        const hive = colony.createHive({
+          name: "Test Hive",
+          repositories: [{ name: "main", path: tempDir }],
+        });
+
+        let hatchedDrone: DroneInstance | undefined;
+        colony.on("drone:hatched", (drone) => {
+          hatchedDrone = drone;
+        });
+
+        const cell = new LocalCell({ path: tempDir });
+        await hive.addCell(cell);
+        hive.spawnDrone({ cellId: cell.id });
+
+        expect(hatchedDrone).toBeDefined();
+        expect(hatchedDrone?.hiveId).toBe(hive.id);
+      } finally {
+        // Cleanup
+        await rm(tempDir, { recursive: true, force: true }).catch(() => {
+          // Ignore cleanup errors
+        });
+      }
+    });
+
+    it("should include cellId in V2 drone:hatched event", async () => {
+      // Create temporary directory for LocalCell
+      const tempDir = join(tmpdir(), `hyperhive-test-${String(Date.now())}`);
+      await mkdir(tempDir, { recursive: true });
+
+      try {
+        const colony = new AIColony();
+        const hive = colony.createHive({
+          name: "Test Hive",
+          repositories: [{ name: "main", path: tempDir }],
+        });
+
+        let hatchedDrone: DroneInstance | undefined;
+        colony.on("drone:hatched", (drone) => {
+          hatchedDrone = drone;
+        });
+
+        const cell = new LocalCell({ path: tempDir });
+        await hive.addCell(cell);
+        hive.spawnDrone({ cellId: cell.id });
+
+        expect(hatchedDrone).toBeDefined();
+        expect(hatchedDrone?.cellId).toBe(cell.id);
+      } finally {
+        // Cleanup
+        await rm(tempDir, { recursive: true, force: true }).catch(() => {
+          // Ignore cleanup errors
+        });
+      }
+    });
+
     it("should pass colony defaults to HiveV2", () => {
       const colony = new AIColony({
         defaults: {
@@ -631,6 +881,215 @@ describe("AIColony", () => {
 
       // Verify the hive was created without a task queue
       expect(hive).toBeDefined();
+    });
+  });
+
+  describe("Resource Cleanup", () => {
+    it("should dispose colony and clean up all resources", async () => {
+      const colony = new AIColony();
+      const drone = await colony.hatch({ cwd: "/test" });
+
+      expect(colony.listDrones()).toHaveLength(1);
+
+      colony.dispose();
+
+      // All drones should be retired
+      expect(colony.listDrones()).toHaveLength(0);
+      expect(drone.isRetired()).toBe(true);
+    });
+
+    it("should be idempotent - calling dispose multiple times is safe", () => {
+      const colony = new AIColony();
+
+      colony.dispose();
+      colony.dispose(); // Should not throw
+
+      expect(colony.listDrones()).toHaveLength(0);
+    });
+
+    it("should throw error when calling hatch after disposal", async () => {
+      const colony = new AIColony();
+      colony.dispose();
+
+      await expect(colony.hatch({ cwd: "/test" })).rejects.toThrow(
+        "Cannot use colony after disposal"
+      );
+    });
+
+    it("should throw error when calling recall after disposal", async () => {
+      const colony = new AIColony();
+      colony.dispose();
+
+      await expect(colony.recall("session-123", { cwd: "/test" })).rejects.toThrow(
+        "Cannot use colony after disposal"
+      );
+    });
+
+    it("should throw error when calling registerHive after disposal", () => {
+      const colony = new AIColony();
+      colony.dispose();
+
+      expect(() =>
+        colony.registerHive({
+          id: "test-hive",
+          name: "Test Hive",
+          repositories: [{ name: "main", path: "/code/project" }],
+        })
+      ).toThrow("Cannot use colony after disposal");
+    });
+
+    it("should throw error when calling enqueueTask after disposal", async () => {
+      const colony = new AIColony();
+      colony.dispose();
+
+      await expect(
+        colony.enqueueTask({
+          hiveId: "test-hive",
+          repositoryName: "main",
+          worktreeConfig: { repositoryName: "main", newBranch: "feat/test" },
+          droneConfig: { model: "sonnet" },
+          prompt: "Do something",
+        })
+      ).rejects.toThrow("Cannot use colony after disposal");
+    });
+
+    it("should throw error when calling createHive after disposal", () => {
+      const colony = new AIColony();
+      colony.dispose();
+
+      expect(() =>
+        colony.createHive({
+          name: "Test Hive",
+          repositories: [{ name: "main", path: "/code/project" }],
+        })
+      ).toThrow("Cannot use colony after disposal");
+    });
+
+    it("should clean up event listeners on dispose", () => {
+      const colony = new AIColony();
+      let eventFired = false;
+
+      colony.on("drone:hatched", () => {
+        eventFired = true;
+      });
+
+      colony.dispose();
+
+      // Event listener should be removed
+      expect(colony.listenerCount("drone:hatched")).toBe(0);
+      expect(eventFired).toBe(false);
+    });
+
+    it("should clean up all V2 hives on dispose", () => {
+      const colony = new AIColony();
+      const hive1 = colony.createHive({
+        name: "Hive 1",
+        repositories: [{ name: "main", path: "/code/project1" }],
+      });
+      const hive2 = colony.createHive({
+        name: "Hive 2",
+        repositories: [{ name: "main", path: "/code/project2" }],
+      });
+
+      expect(colony.listHivesV2()).toHaveLength(2);
+
+      colony.dispose();
+
+      // All hives should be removed
+      expect(colony.listHivesV2()).toHaveLength(0);
+
+      // Hive listeners should be cleaned up
+      expect(hive1.listenerCount("cell:added")).toBe(0);
+      expect(hive2.listenerCount("cell:added")).toBe(0);
+    });
+
+    it("should retire all active drones on dispose", async () => {
+      const colony = new AIColony();
+      const drone1 = await colony.hatch({ cwd: "/test1" });
+      const drone2 = await colony.hatch({ cwd: "/test2" });
+      const drone3 = await colony.hatch({ cwd: "/test3" });
+
+      expect(colony.listDrones()).toHaveLength(3);
+
+      colony.dispose();
+
+      expect(colony.listDrones()).toHaveLength(0);
+      expect(drone1.isRetired()).toBe(true);
+      expect(drone2.isRetired()).toBe(true);
+      expect(drone3.isRetired()).toBe(true);
+    });
+
+    it("should clean up all event listeners after dispose", () => {
+      const colony = new AIColony();
+
+      colony.on("drone:hatched", vi.fn());
+      colony.on("drone:retired", vi.fn());
+      colony.on("error", vi.fn());
+
+      expect(colony.listenerCount("drone:hatched")).toBeGreaterThan(0);
+      expect(colony.listenerCount("drone:retired")).toBeGreaterThan(0);
+      expect(colony.listenerCount("error")).toBeGreaterThan(0);
+
+      colony.dispose();
+
+      expect(colony.listenerCount("drone:hatched")).toBe(0);
+      expect(colony.listenerCount("drone:retired")).toBe(0);
+      expect(colony.listenerCount("error")).toBe(0);
+    });
+
+    it("should prevent operations on disposed colony with detailed error", () => {
+      const colony = new AIColony();
+      colony.dispose();
+
+      expect(() => colony.getDrone("any-id")).not.toThrow();
+      expect(colony.getDrone("any-id")).toBeUndefined();
+
+      expect(() => colony.listDrones()).not.toThrow();
+      expect(colony.listDrones()).toEqual([]);
+    });
+  });
+
+  describe("Event Listener Management", () => {
+    it("should properly clean up listeners when drone is retired via colony", async () => {
+      const colony = new AIColony();
+      const drone = await colony.hatch({ cwd: "/test" });
+
+      const messageHandler = vi.fn();
+      drone.on("message", messageHandler);
+
+      expect(drone.listenerCount("message")).toBeGreaterThan(0);
+
+      colony.retire(drone.id);
+
+      expect(drone.listenerCount("message")).toBe(0);
+    });
+
+    it("should emit events in correct order during lifecycle", async () => {
+      const colony = new AIColony();
+      const events: string[] = [];
+
+      colony.on("drone:hatched", () => events.push("hatched"));
+      colony.on("drone:retired", () => events.push("retired"));
+
+      const drone = await colony.hatch({ cwd: "/test" });
+      expect(events).toEqual(["hatched"]);
+
+      colony.retire(drone.id);
+      expect(events).toEqual(["hatched", "retired"]);
+    });
+
+    it("should not emit duplicate events for same drone", async () => {
+      const colony = new AIColony();
+      const hatchedEvents: string[] = [];
+
+      colony.on("drone:hatched", (d) => hatchedEvents.push(d.id));
+
+      const drone1 = await colony.hatch({ cwd: "/test1" });
+      const drone2 = await colony.hatch({ cwd: "/test2" });
+
+      expect(hatchedEvents).toHaveLength(2);
+      expect(hatchedEvents[0]).toBe(drone1.id);
+      expect(hatchedEvents[1]).toBe(drone2.id);
     });
   });
 });

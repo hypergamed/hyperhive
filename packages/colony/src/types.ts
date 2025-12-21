@@ -7,8 +7,7 @@ import type { CellInfo, CellConfig } from "./cell/types";
 /**
  * Event map type - maps event names to their argument tuples.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type EventMap = Record<string, any[]>;
+export type EventMap = Record<string, unknown[]>;
 
 /**
  * Typed EventEmitter interface for type-safe event handling.
@@ -609,6 +608,11 @@ export interface DroneInstance {
   readonly status: DroneStatus;
   readonly createdAt: Date;
   readonly metadata: Record<string, unknown>;
+  readonly hiveId: string | undefined;
+  /** @deprecated Use cellId instead */
+  readonly worktreeId: string | undefined;
+  readonly cellId: string | undefined;
+  readonly prompt: string | undefined;
 }
 
 /**

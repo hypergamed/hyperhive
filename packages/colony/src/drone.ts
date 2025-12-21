@@ -16,6 +16,7 @@ import { createTypedEmitter } from "./types";
 import type { SdkMessage } from "./sdk-adapters/types";
 import { getSdkQuery } from "./sdk-adapters/claude-agent-sdk-adapter";
 import type { HistoryStore, ToolInputItem } from "./history/types";
+import { InterruptError } from "./errors";
 
 /**
  * Built-in interactive tools that are always included by default.
@@ -336,6 +337,16 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   }
 
   /**
+   * Gets the current status.
+   * This method exists to break TypeScript's control flow narrowing,
+   * allowing us to check the status value that may have been changed
+   * asynchronously from another call context (e.g., via retire()).
+   */
+  private getCurrentStatus(): DroneStatus {
+    return this._status;
+  }
+
+  /**
    * Sets a new status and emits the status event.
    */
   private setStatus(status: DroneStatus): void {
@@ -451,10 +462,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       const err = error instanceof Error ? error : new Error(String(error));
 
       // Check if this is an interrupt error (status already set to idle by interrupt())
-      // Cast through unknown to avoid TypeScript control flow narrowing
-      // (interrupt() can change _status from another call context)
-      const currentStatus = this._status as unknown as DroneStatus;
-      const isInterrupt = currentStatus === "idle" && err.message === "Operation interrupted";
+      const isInterrupt = err instanceof InterruptError;
 
       if (!isInterrupt) {
         this.setStatus("error");
@@ -485,10 +493,9 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       // Only handle success case here - error case already handled in catch
       if (success) {
         // Don't change status if drone was retired during buzz
-        // Cast through unknown to avoid TypeScript control flow narrowing
-        // (retire() can change _status from another call context)
-        const currentStatus = this._status as unknown as DroneStatus;
-        if (currentStatus !== "retired") {
+        // Use getCurrentStatus() method to break TypeScript control flow narrowing
+        // (retire() can change _status asynchronously from another call context)
+        if (this.getCurrentStatus() !== "retired") {
           this.setStatus("idle");
         }
 
@@ -738,6 +745,12 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
   /**
    * Interrupts the current operation.
+   * Throws an InterruptError to abort any ongoing buzz() operation.
+   *
+   * Note: This implementation uses a custom error type rather than AbortController.signal
+   * because the SDK adapter's async generator pattern does not support cancellation via
+   * AbortSignal at the message level. The SDK will continue yielding messages even if we
+   * check signal.aborted, as the generator has no way to stop mid-iteration.
    */
   interrupt(): void {
     if (this._status === "idle") {
@@ -746,7 +759,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
 
     // Reject pending input if waiting
     if (this._inputRejecter) {
-      this._inputRejecter(new Error("Operation interrupted"));
+      this._inputRejecter(new InterruptError());
       this.cleanupInputHandling();
     }
 
@@ -774,15 +787,19 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     // Clean up interactive input handling
     this.cleanupInputHandling();
 
-    // Set status to retired and emit events
+    // Set status to retired
     this.setStatus("retired");
-    this.emit("retired");
 
-    // Clean up all resources
-    this.removeAllListeners();
-    this._currentToolStartTime.clear();
-    this._currentToolInputs.clear();
-    this._currentToolNames.clear();
+    // Emit retired event - use try/finally to ensure cleanup happens even if emit throws
+    try {
+      this.emit("retired");
+    } finally {
+      // Clean up all resources - guaranteed to run even if emit() throws
+      this.removeAllListeners();
+      this._currentToolStartTime.clear();
+      this._currentToolInputs.clear();
+      this._currentToolNames.clear();
+    }
   }
 
   /**

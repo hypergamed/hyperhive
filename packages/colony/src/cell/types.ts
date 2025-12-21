@@ -400,6 +400,15 @@ export interface Cell {
   occupy(droneId: string): void;
 
   /**
+   * Atomically try to occupy the cell. Returns true if successful, false if cell was not idle.
+   * This is thread-safe and prevents race conditions.
+   *
+   * @param droneId - ID of the drone trying to occupy this cell
+   * @returns true if cell was successfully occupied, false if cell was not idle
+   */
+  tryOccupy(droneId: string): boolean;
+
+  /**
    * Release this cell from drone occupation.
    *
    * @throws Error if cell is not occupied

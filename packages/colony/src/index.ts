@@ -182,6 +182,7 @@ export {
   BuzzError,
   ToolError,
   ConfigError,
+  InterruptError,
   ErrorCodes,
   isFatalError,
   createErrorFromSdk,

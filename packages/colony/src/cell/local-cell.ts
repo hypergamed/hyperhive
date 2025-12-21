@@ -5,7 +5,6 @@
 import { access, readFile, writeFile } from "fs/promises";
 import { exec } from "child_process";
 import { promisify } from "util";
-import * as path from "path";
 import { glob } from "glob";
 import { BaseCell } from "./base-cell";
 import type { LocalCellConfig, HiveContext, CommandResult, ExecOptions } from "./types";
@@ -51,12 +50,12 @@ export class LocalCell extends BaseCell {
       this.setHiveId(context.hiveId);
       this.setStatus("idle");
     } catch (error) {
-      this.emitError(
-        new Error(`Failed to attach LocalCell: directory ${this._path} does not exist`, {
-          cause: error,
-        })
+      const wrappedError = new Error(
+        `Failed to attach LocalCell: directory ${this._path} does not exist`,
+        { cause: error }
       );
-      throw error;
+      this.emitError(wrappedError);
+      throw wrappedError;
     }
   }
 
@@ -67,12 +66,16 @@ export class LocalCell extends BaseCell {
    * @throws Error if cell is occupied
    */
   public async detach(): Promise<void> {
-    await Promise.resolve(); // LocalCell has no async cleanup operations
+    // Check synchronously BEFORE any async operations to prevent race conditions
     this.ensureNotOccupied();
+    this.ensureAttached();
 
     this.setStatus("removing");
     this.clearHiveId();
     this.setStatus("pending");
+
+    // LocalCell has no actual async cleanup operations, but must match abstract signature
+    await Promise.resolve();
   }
 
   // =========================================================================
@@ -101,7 +104,7 @@ export class LocalCell extends BaseCell {
   public async executeCommand(cmd: string, options?: ExecOptions): Promise<CommandResult> {
     this.ensureAttached();
 
-    const cwd = options?.cwd !== undefined ? path.join(this._path, options.cwd) : this._path;
+    const cwd = options?.cwd !== undefined ? this.validatePath(options.cwd) : this._path;
     const env = options?.env !== undefined ? { ...process.env, ...options.env } : process.env;
     const timeout = options?.timeout;
 
@@ -145,7 +148,7 @@ export class LocalCell extends BaseCell {
   public async readFile(filePath: string): Promise<string> {
     this.ensureAttached();
 
-    const absolutePath = path.join(this._path, filePath);
+    const absolutePath = this.validatePath(filePath);
 
     try {
       return await readFile(absolutePath, "utf-8");
@@ -164,7 +167,7 @@ export class LocalCell extends BaseCell {
   public async writeFile(filePath: string, content: string): Promise<void> {
     this.ensureAttached();
 
-    const absolutePath = path.join(this._path, filePath);
+    const absolutePath = this.validatePath(filePath);
 
     try {
       await writeFile(absolutePath, content, "utf-8");
@@ -205,7 +208,7 @@ export class LocalCell extends BaseCell {
   public async fileExists(filePath: string): Promise<boolean> {
     this.ensureAttached();
 
-    const absolutePath = path.join(this._path, filePath);
+    const absolutePath = this.validatePath(filePath);
 
     try {
       await access(absolutePath);

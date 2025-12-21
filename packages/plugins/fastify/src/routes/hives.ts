@@ -48,6 +48,7 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
             repositories: {
               type: "array",
               minItems: 1,
+              maxItems: 50,
               items: {
                 type: "object",
                 required: ["name", "path"],
@@ -97,7 +98,18 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
         return await reply.code(201).send(hiveInfo);
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to register hive";
-        return await reply.code(400).send({ error: message });
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
+        return await reply.code(500).send({ error: message });
       }
     }
   );
@@ -217,6 +229,17 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
         return await reply.code(201).send(worktreeInfo);
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to create worktree";
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
         return await reply.code(500).send({ error: message });
       }
     }
@@ -279,6 +302,17 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
       return { success: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to remove worktree";
+      // Check for specific error types to determine status code
+      if (message.includes("not found")) {
+        return reply.code(404).send({ error: message });
+      }
+      if (
+        message.includes("validation") ||
+        message.includes("invalid") ||
+        message.includes("required")
+      ) {
+        return reply.code(400).send({ error: message });
+      }
       return reply.code(500).send({ error: message });
     }
   });

@@ -231,6 +231,63 @@ describe("BaseCell", () => {
       }).toThrow(/cell is not idle/);
     });
 
+    it("should tryOccupy successfully when idle", () => {
+      const result = cell.tryOccupy("drone-1");
+
+      expect(result).toBe(true);
+      expect(cell.droneId).toBe("drone-1");
+      expect(cell.status).toBe("occupied");
+      expect(cell.isOccupied()).toBe(true);
+      expect(cell.isIdle()).toBe(false);
+    });
+
+    it("should tryOccupy return false when not idle", () => {
+      cell.occupy("drone-1");
+
+      const result = cell.tryOccupy("drone-2");
+
+      expect(result).toBe(false);
+      expect(cell.droneId).toBe("drone-1");
+      expect(cell.status).toBe("occupied");
+    });
+
+    it("should tryOccupy emit occupied event on success", () => {
+      const occupiedHandler = vi.fn();
+      cell.on("occupied", occupiedHandler);
+
+      const result = cell.tryOccupy("drone-1");
+
+      expect(result).toBe(true);
+      expect(occupiedHandler).toHaveBeenCalledOnce();
+      expect(occupiedHandler).toHaveBeenCalledWith("drone-1");
+    });
+
+    it("should tryOccupy emit status event on success", () => {
+      const statusHandler = vi.fn();
+      cell.on("status", statusHandler);
+
+      const result = cell.tryOccupy("drone-1");
+
+      expect(result).toBe(true);
+      expect(statusHandler).toHaveBeenCalledOnce();
+      expect(statusHandler).toHaveBeenCalledWith("occupied", "idle");
+    });
+
+    it("should tryOccupy not emit events on failure", () => {
+      cell.occupy("drone-1");
+
+      const occupiedHandler = vi.fn();
+      const statusHandler = vi.fn();
+      cell.on("occupied", occupiedHandler);
+      cell.on("status", statusHandler);
+
+      const result = cell.tryOccupy("drone-2");
+
+      expect(result).toBe(false);
+      expect(occupiedHandler).not.toHaveBeenCalled();
+      expect(statusHandler).not.toHaveBeenCalled();
+    });
+
     it("should release cell successfully when occupied", () => {
       cell.occupy("drone-1");
       cell.release();

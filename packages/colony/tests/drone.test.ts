@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Drone } from "../src/drone";
+import { InterruptError } from "../src/errors";
 import type { ToolInputEvent } from "../src/types";
 import type { SdkQueryOptions, SdkMessage } from "../src/sdk-adapters/types";
 import {
@@ -414,7 +415,7 @@ describe("Drone", () => {
     });
   });
 
-  it("should interrupt operation", () => {
+  it("should interrupt operation while idle (no-op)", () => {
     const drone = new Drone("test-id", { cwd: "/test" });
 
     // Interrupt while idle should be no-op
@@ -628,6 +629,222 @@ describe("Drone", () => {
     expect(drone.sessionId).toBe("resumed-session-123");
   });
 
+  describe("Concurrent Operations", () => {
+    it("should reject concurrent buzz() calls", async () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+
+      // Start first buzz
+      const firstBuzz = drone.buzz("First task");
+
+      // Try to start second buzz while first is in progress
+      await expect(drone.buzz("Second task")).rejects.toThrow(
+        /Cannot buzz while Drone is thinking/
+      );
+
+      // Wait for first buzz to complete
+      await firstBuzz;
+      expect(drone.status).toBe("idle");
+
+      // Now second buzz should work
+      await drone.buzz("Second task");
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should handle interrupt during buzz", async () => {
+      setGlobalSdkQuery(async function* () {
+        yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+        yield {
+          type: "stream_event" as const,
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "Starting" } },
+        };
+        // Delay to allow interrupt
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        yield {
+          type: "stream_event" as const,
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: " task" } },
+        };
+      });
+
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const buzzPromise = drone.buzz("Task");
+
+      // Wait a bit then interrupt
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      drone.interrupt();
+
+      await buzzPromise;
+
+      expect(drone.status).toBe("idle");
+    });
+  });
+
+  describe("Error Edge Cases", () => {
+    it("should handle InterruptError during buzz", async () => {
+      setGlobalSdkQuery(async function* () {
+        yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+        yield {
+          type: "stream_event" as const,
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "Start" } },
+        };
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const buzzPromise = drone.buzz("Task");
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      drone.interrupt();
+
+      await buzzPromise;
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should recover from error on subsequent buzz", async () => {
+      setGlobalSdkQuery(
+        createMockSdkQuery([
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "result",
+            is_error: true,
+            errors: ["First error"],
+          },
+        ])
+      );
+
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const errorHandler = vi.fn();
+      drone.on("error", errorHandler);
+
+      // First buzz should trigger error event
+      await drone.buzz("First task");
+      expect(errorHandler).toHaveBeenCalled();
+
+      // Reset SDK to succeed
+      setGlobalSdkQuery(
+        createMockSdkQuery([
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "assistant",
+            uuid: "msg-1",
+            message: { content: [{ type: "text", text: "Success" }] },
+          },
+        ])
+      );
+
+      // Should recover on next buzz
+      await drone.buzz("Recovery task");
+      expect(drone.status).toBe("idle");
+    });
+
+    it("should handle multiple consecutive errors", async () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const errorHandler = vi.fn();
+      drone.on("error", errorHandler);
+
+      for (let i = 0; i < 3; i++) {
+        setGlobalSdkQuery(
+          createMockSdkQuery([
+            { type: "system", subtype: "init", session_id: "test-session" },
+            {
+              type: "result",
+              is_error: true,
+              errors: [`Error ${String(i + 1)}`],
+            },
+          ])
+        );
+
+        await drone.buzz(`Task ${String(i + 1)}`);
+        // Error is emitted each time
+      }
+
+      expect(errorHandler).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("Message Management Edge Cases", () => {
+    it("should handle clearing messages when empty", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+
+      expect(drone.getMessages()).toHaveLength(0);
+      drone.clearMessages();
+      expect(drone.getMessages()).toHaveLength(0);
+    });
+
+    it("should handle pagination with edge case parameters", async () => {
+      setGlobalSdkQuery(
+        createMockSdkQuery((prompt) => [
+          { type: "system", subtype: "init", session_id: "test-session" },
+          {
+            type: "assistant",
+            uuid: `msg-${String(Date.now())}`,
+            message: { content: [{ type: "text", text: prompt }] },
+          },
+        ])
+      );
+
+      const drone = new Drone("test-id", { cwd: "/test" });
+      await drone.buzz("First");
+      await drone.buzz("Second");
+      await drone.buzz("Third");
+
+      // Offset larger than array
+      expect(drone.getMessages({ offset: 10 })).toHaveLength(0);
+
+      // Very large limit should return all messages
+      expect(drone.getMessages({ limit: 1000 })).toHaveLength(3);
+
+      // Offset with limit
+      expect(drone.getMessages({ offset: 1, limit: 1 })).toHaveLength(1);
+    });
+
+    it("should return undefined for getLastMessage when no messages", () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+      expect(drone.getLastMessage()).toBeUndefined();
+    });
+  });
+
+  describe("Retirement Edge Cases", () => {
+    it("should handle retire while buzz is in progress", async () => {
+      setGlobalSdkQuery(async function* () {
+        yield { type: "system" as const, subtype: "init", session_id: "test-session" };
+        yield {
+          type: "stream_event" as const,
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "Start" } },
+        };
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        yield {
+          type: "stream_event" as const,
+          uuid: "msg-1",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: " end" } },
+        };
+      });
+
+      const drone = new Drone("test-id", { cwd: "/test" });
+      const buzzPromise = drone.buzz("Task");
+
+      // Retire while buzz is in progress
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      drone.retire();
+
+      await buzzPromise;
+
+      expect(drone.status).toBe("retired");
+      expect(drone.isRetired()).toBe(true);
+    });
+
+    it("should prevent buzz operations after retire", async () => {
+      const drone = new Drone("test-id", { cwd: "/test" });
+      drone.retire();
+
+      await expect(drone.buzz("Task")).rejects.toThrow(/retired/);
+      expect(drone.status).toBe("retired");
+    });
+  });
+
   describe("Interactive Tool Handling", () => {
     /**
      * Helper to create a mock SDK that triggers canUseTool for interactive tools.
@@ -810,7 +1027,7 @@ describe("Drone", () => {
       await expect(buzzPromise).rejects.toThrow("Interactive tool input timed out after 50ms");
     });
 
-    it("should reject pending input on interrupt", async () => {
+    it("should reject pending input with InterruptError on interrupt", async () => {
       setGlobalSdkQuery(createInteractiveMock("AskUserQuestion", { questions: [] }));
 
       const drone = new Drone("test-id", { cwd: "/test", interactiveTools: ["AskUserQuestion"] });
@@ -827,6 +1044,8 @@ describe("Drone", () => {
       // Interrupt while waiting for input
       drone.interrupt();
 
+      // Should throw InterruptError
+      await expect(buzzPromise).rejects.toThrow(InterruptError);
       await expect(buzzPromise).rejects.toThrow("Operation interrupted");
       expect(drone.status).toBe("idle");
     });

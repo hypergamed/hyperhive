@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import * as path from "path";
 import { createTypedEmitter } from "../types";
 import type {
   Cell,
@@ -126,6 +127,27 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
     this._droneId = droneId;
     this.setStatus("occupied");
     this.emit("occupied", droneId);
+  }
+
+  /**
+   * Atomically try to occupy the cell. Returns true if successful, false if cell was not idle.
+   * This is thread-safe and prevents race conditions.
+   *
+   * @param droneId - ID of the drone trying to occupy this cell
+   * @returns true if cell was successfully occupied, false if cell was not idle
+   */
+  tryOccupy(droneId: string): boolean {
+    if (this._status !== "idle") {
+      return false;
+    }
+
+    // Proceed with occupation
+    const previousStatus = this._status;
+    this._droneId = droneId;
+    this._status = "occupied";
+    this.emit("status", this._status, previousStatus);
+    this.emit("occupied", droneId);
+    return true;
   }
 
   /**
@@ -333,5 +355,27 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
   protected emitError(error: Error): void {
     this.setStatus("error");
     this.emit("error", error);
+  }
+
+  /**
+   * Validate that a file path does not escape the working directory.
+   * Prevents path traversal attacks by ensuring the resolved path
+   * stays within the working directory.
+   *
+   * @param filePath - The file path to validate (relative or absolute)
+   * @returns The validated absolute path
+   * @throws Error if the path attempts to escape the working directory
+   * @protected
+   */
+  protected validatePath(filePath: string): string {
+    const workingDir = this.getWorkingDirectory();
+    const absolutePath = path.resolve(workingDir, filePath);
+    const relativePath = path.relative(workingDir, absolutePath);
+
+    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+      throw new Error(`Invalid file path: "${filePath}" escapes working directory`);
+    }
+
+    return absolutePath;
   }
 }

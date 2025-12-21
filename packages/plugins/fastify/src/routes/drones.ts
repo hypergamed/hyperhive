@@ -5,7 +5,6 @@ import type {
   ToolStartEvent,
   ToolEndEvent,
   CompleteEvent,
-  HistoryItemType,
 } from "@hyperhive/colony";
 import type {
   DroneRoutesPluginOptions,
@@ -22,6 +21,30 @@ import type {
   AllHistoryResponse,
 } from "../types.js";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
+
+/**
+ * Safely parse an integer from a string.
+ * Returns undefined if the value is undefined or results in NaN.
+ */
+function parseIntSafe(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = parseInt(value, 10);
+  if (isNaN(parsed)) return undefined;
+  return parsed;
+}
+
+/**
+ * Valid history item types based on HistoryItem union type.
+ */
+const validHistoryTypes = ["user", "assistant", "tool", "tool_input"] as const;
+type ValidHistoryType = (typeof validHistoryTypes)[number];
+
+/**
+ * Type guard to check if a string is a valid HistoryItemType.
+ */
+function isValidHistoryType(type: string): type is ValidHistoryType {
+  return validHistoryTypes.includes(type as ValidHistoryType);
+}
 
 /**
  * Drone routes plugin implementation.
@@ -121,6 +144,17 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         return await reply.code(201).send(response);
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to create drone";
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
         return await reply.code(500).send({ error: message });
       }
     }
@@ -157,18 +191,20 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
       const colony = getColony(fastify, decoratorName);
       const { types, droneIds, limit, offset, sortOrder } = request.query;
 
-      // Parse comma-separated strings
-      const typesArray = types
-        ? (types.split(",").filter(Boolean) as HistoryItemType[])
-        : undefined;
+      // Parse and validate comma-separated types
+      const typesArray = types ? types.split(",").filter(isValidHistoryType) : undefined;
 
       const droneIdsArray = droneIds ? droneIds.split(",").filter(Boolean) : undefined;
+
+      // Parse pagination parameters safely
+      const parsedLimit = parseIntSafe(limit);
+      const parsedOffset = parseIntSafe(offset);
 
       const result = await colony.historyStore.getAllHistory({
         ...(typesArray !== undefined && { types: typesArray }),
         ...(droneIdsArray !== undefined && { droneIds: droneIdsArray }),
-        ...(limit !== undefined && { limit: parseInt(limit, 10) }),
-        ...(offset !== undefined && { offset: parseInt(offset, 10) }),
+        ...(parsedLimit !== undefined && { limit: parsedLimit }),
+        ...(parsedOffset !== undefined && { offset: parsedOffset }),
         ...(sortOrder !== undefined && { sortOrder }),
       });
 
@@ -237,15 +273,17 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
 
       const { types, limit, offset } = request.query;
 
-      // Parse types from comma-separated string
-      const typesArray = types
-        ? (types.split(",").filter(Boolean) as HistoryItemType[])
-        : undefined;
+      // Parse and validate comma-separated types
+      const typesArray = types ? types.split(",").filter(isValidHistoryType) : undefined;
+
+      // Parse pagination parameters safely
+      const parsedLimit = parseIntSafe(limit);
+      const parsedOffset = parseIntSafe(offset);
 
       const result = await colony.historyStore.getHistory(request.params.id, {
         ...(typesArray !== undefined && { types: typesArray }),
-        ...(limit !== undefined && { limit: parseInt(limit, 10) }),
-        ...(offset !== undefined && { offset: parseInt(offset, 10) }),
+        ...(parsedLimit !== undefined && { limit: parsedLimit }),
+        ...(parsedOffset !== undefined && { offset: parsedOffset }),
       });
 
       return {
@@ -368,6 +406,17 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           error instanceof Error ? error : new Error(message),
           context
         );
+        // Check for specific error types to determine status code
+        if (message.includes("not found")) {
+          return await reply.code(404).send({ error: message });
+        }
+        if (
+          message.includes("validation") ||
+          message.includes("invalid") ||
+          message.includes("required")
+        ) {
+          return await reply.code(400).send({ error: message });
+        }
         return await reply.code(500).send({ error: message });
       } finally {
         drone.off("message", messageHandler);

@@ -437,13 +437,6 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
       throw new HiveError(`Cell ${config.cellId} not found in hive ${this.id}`, this.id);
     }
 
-    if (!cell.isIdle()) {
-      throw new HiveError(
-        `Cannot spawn drone: cell ${config.cellId} is not idle (status: ${cell.status})`,
-        this.id
-      );
-    }
-
     const droneId = `drone_${crypto.randomUUID()}`;
     const workingDirectory = cell.getWorkingDirectory();
 
@@ -466,8 +459,13 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
     };
 
     try {
-      // Mark cell as occupied
-      cell.occupy(droneId);
+      // Atomically mark cell as occupied
+      if (!cell.tryOccupy(droneId)) {
+        throw new HiveError(
+          `Cannot spawn drone: cell ${config.cellId} is not idle (status: ${cell.status})`,
+          this.id
+        );
+      }
 
       // Create drone
       const drone = new Drone(droneId, droneConfig, this._colonyDefaults, this._historyStore);
@@ -494,7 +492,18 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
     } catch (error) {
       // If we occupied the cell, release it
       if (cell.isOccupied() && cell.droneId === droneId) {
-        cell.release();
+        try {
+          cell.release();
+        } catch (releaseError) {
+          // Log but don't lose original error
+          this.emit(
+            "error",
+            new HiveError(
+              `Failed to release cell ${config.cellId} during error recovery: ${releaseError instanceof Error ? releaseError.message : String(releaseError)}`,
+              this.id
+            )
+          );
+        }
       }
 
       throw new HiveError(

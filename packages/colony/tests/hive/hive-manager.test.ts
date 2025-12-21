@@ -201,6 +201,80 @@ describe("HiveManager", () => {
 
       expect(hiveManager.getHive("test-hive")).toBeUndefined();
     });
+
+    it("should collect errors from failed worktree removals and throw AggregateError", async () => {
+      hiveManager.registerHive(createHiveConfig());
+
+      // Create multiple worktrees
+      await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+      await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-2",
+      });
+      await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-3",
+      });
+
+      // Mock worktree removal to fail for some worktrees
+      let callCount = 0;
+      mockWorktreeManager.remove = vi.fn().mockImplementation(() => {
+        callCount++;
+        if (callCount === 1 || callCount === 3) {
+          return Promise.resolve({
+            success: false,
+            error: new Error(`Removal failed for worktree ${String(callCount)}`),
+          });
+        }
+        return Promise.resolve({ success: true });
+      });
+
+      // Attempt to remove hive
+      await expect(
+        hiveManager.removeHive("test-hive", { forceRemoveWorktrees: true })
+      ).rejects.toThrow(AggregateError);
+
+      // Verify hive was still removed despite errors
+      expect(hiveManager.getHive("test-hive")).toBeUndefined();
+    });
+
+    it("should continue removing all worktrees even when some fail", async () => {
+      hiveManager.registerHive(createHiveConfig());
+
+      // Create multiple worktrees
+      await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+      await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-2",
+      });
+
+      // Mock first removal to fail
+      let callCount = 0;
+      mockWorktreeManager.remove = vi.fn().mockImplementation(() => {
+        callCount++;
+        if (callCount === 1) {
+          return Promise.resolve({ success: false, error: new Error("First removal failed") });
+        }
+        return Promise.resolve({ success: true });
+      });
+
+      // Attempt to remove hive and verify it throws AggregateError
+      let caughtError: Error | undefined;
+      try {
+        await hiveManager.removeHive("test-hive", { forceRemoveWorktrees: true });
+      } catch (error) {
+        caughtError = error as Error;
+      }
+
+      // Verify the error is an AggregateError
+      expect(caughtError).toBeInstanceOf(AggregateError);
+    });
   });
 
   describe("createWorktree", () => {
@@ -521,6 +595,335 @@ describe("HiveManager", () => {
     it("should return undefined if drone not assigned to worktree", async () => {
       const removedId = await hiveManager.handleDroneRetirement("non-existent", true);
       expect(removedId).toBeUndefined();
+    });
+  });
+
+  describe("getWorktreeContext", () => {
+    it("should return hiveId and repositoryName for existing worktree", async () => {
+      hiveManager.registerHive(createHiveConfig());
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      const context = hiveManager.getWorktreeContext(worktree.id);
+
+      expect(context).toBeDefined();
+      expect(context?.hiveId).toBe("test-hive");
+      expect(context?.repositoryName).toBe("main");
+    });
+
+    it("should return undefined for non-existent worktree", () => {
+      const context = hiveManager.getWorktreeContext("non-existent-worktree");
+      expect(context).toBeUndefined();
+    });
+
+    it("should return correct context for multiple worktrees", async () => {
+      hiveManager.registerHive(
+        createHiveConfig({
+          repositories: [
+            { name: "repo-1", path: "/code/repo-1", defaultBranch: "main" },
+            { name: "repo-2", path: "/code/repo-2", defaultBranch: "main" },
+          ],
+        })
+      );
+
+      const worktree1 = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "repo-1",
+        newBranch: "feature-1",
+      });
+
+      const worktree2 = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "repo-2",
+        newBranch: "feature-2",
+      });
+
+      const context1 = hiveManager.getWorktreeContext(worktree1.id);
+      const context2 = hiveManager.getWorktreeContext(worktree2.id);
+
+      expect(context1?.repositoryName).toBe("repo-1");
+      expect(context2?.repositoryName).toBe("repo-2");
+    });
+  });
+
+  describe("assignDroneToWorktree edge cases", () => {
+    beforeEach(() => {
+      hiveManager.registerHive(createHiveConfig());
+    });
+
+    it("should throw if drone is already assigned to another worktree", async () => {
+      const worktree1 = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      const worktree2 = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-2",
+      });
+
+      hiveManager.assignDroneToWorktree(worktree1.id, "drone-1");
+
+      expect(() => {
+        hiveManager.assignDroneToWorktree(worktree2.id, "drone-1");
+      }).toThrow(WorktreeError);
+      expect(() => {
+        hiveManager.assignDroneToWorktree(worktree2.id, "drone-1");
+      }).toThrow(/already assigned to worktree/);
+    });
+
+    it("should throw error message with worktree ID when worktree not found", () => {
+      expect(() => {
+        hiveManager.assignDroneToWorktree("non-existent-worktree", "drone-1");
+      }).toThrow(WorktreeError);
+      expect(() => {
+        hiveManager.assignDroneToWorktree("non-existent-worktree", "drone-1");
+      }).toThrow(/Worktree "non-existent-worktree" not found/);
+    });
+
+    it("should throw with worktree info when already in use", async () => {
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      hiveManager.assignDroneToWorktree(worktree.id, "drone-1");
+
+      expect(() => {
+        hiveManager.assignDroneToWorktree(worktree.id, "drone-2");
+      }).toThrow(/already in use by drone "drone-1"/);
+    });
+
+    it("should allow same drone to be assigned after being released", async () => {
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      hiveManager.assignDroneToWorktree(worktree.id, "drone-1");
+      hiveManager.releaseDroneFromWorktree("drone-1");
+      hiveManager.assignDroneToWorktree(worktree.id, "drone-1");
+
+      const updatedWorktree = hiveManager.getWorktree(worktree.id);
+      expect(updatedWorktree?.droneId).toBe("drone-1");
+    });
+  });
+
+  describe("releaseDroneFromWorktree scenarios", () => {
+    beforeEach(() => {
+      hiveManager.registerHive(createHiveConfig());
+    });
+
+    it("should properly clean up drone assignment mapping", async () => {
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      hiveManager.assignDroneToWorktree(worktree.id, "drone-1");
+      hiveManager.releaseDroneFromWorktree("drone-1");
+
+      const worktreeForDrone = hiveManager.getWorktreeForDrone("drone-1");
+      expect(worktreeForDrone).toBeUndefined();
+    });
+
+    it("should handle releasing drone that was never assigned", () => {
+      hiveManager.releaseDroneFromWorktree("never-assigned-drone");
+
+      const worktreeForDrone = hiveManager.getWorktreeForDrone("never-assigned-drone");
+      expect(worktreeForDrone).toBeUndefined();
+    });
+
+    it("should handle releasing drone multiple times", async () => {
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      hiveManager.assignDroneToWorktree(worktree.id, "drone-1");
+      hiveManager.releaseDroneFromWorktree("drone-1");
+      hiveManager.releaseDroneFromWorktree("drone-1");
+
+      const updatedWorktree = hiveManager.getWorktree(worktree.id);
+      expect(updatedWorktree?.droneId).toBeUndefined();
+      expect(updatedWorktree?.status).toBe("ready");
+    });
+  });
+
+  describe("concurrent operations", () => {
+    it("should handle concurrent worktree creation", async () => {
+      hiveManager.registerHive(createHiveConfig());
+
+      const promises = Array.from({ length: 5 }, (_, i) =>
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: `feature-${String(i + 1)}`,
+        })
+      );
+
+      const worktrees = await Promise.all(promises);
+
+      expect(worktrees).toHaveLength(5);
+      expect(new Set(worktrees.map((w) => w.id)).size).toBe(5);
+
+      const listed = hiveManager.listWorktrees("test-hive");
+      expect(listed).toHaveLength(5);
+    });
+
+    it("should handle concurrent drone assignments to different worktrees", async () => {
+      hiveManager.registerHive(createHiveConfig());
+      const worktrees = await Promise.all([
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-1",
+        }),
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-2",
+        }),
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-3",
+        }),
+      ]);
+
+      const [wt0, wt1, wt2] = worktrees;
+      hiveManager.assignDroneToWorktree(wt0.id, "drone-1");
+      hiveManager.assignDroneToWorktree(wt1.id, "drone-2");
+      hiveManager.assignDroneToWorktree(wt2.id, "drone-3");
+
+      expect(hiveManager.getWorktreeForDrone("drone-1")?.id).toBe(wt0.id);
+      expect(hiveManager.getWorktreeForDrone("drone-2")?.id).toBe(wt1.id);
+      expect(hiveManager.getWorktreeForDrone("drone-3")?.id).toBe(wt2.id);
+    });
+
+    it("should handle concurrent drone releases", async () => {
+      hiveManager.registerHive(createHiveConfig());
+      const worktrees = await Promise.all([
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-1",
+        }),
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-2",
+        }),
+      ]);
+
+      const [wt0, wt1] = worktrees;
+      hiveManager.assignDroneToWorktree(wt0.id, "drone-1");
+      hiveManager.assignDroneToWorktree(wt1.id, "drone-2");
+
+      hiveManager.releaseDroneFromWorktree("drone-1");
+      hiveManager.releaseDroneFromWorktree("drone-2");
+
+      expect(hiveManager.getWorktree(wt0.id)?.droneId).toBeUndefined();
+      expect(hiveManager.getWorktree(wt1.id)?.droneId).toBeUndefined();
+    });
+
+    it("should handle concurrent worktree removals", async () => {
+      hiveManager.registerHive(createHiveConfig());
+      const worktrees = await Promise.all([
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-1",
+        }),
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-2",
+        }),
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-3",
+        }),
+      ]);
+
+      await Promise.all(worktrees.map((wt) => hiveManager.removeWorktree(wt.id)));
+
+      const listed = hiveManager.listWorktrees("test-hive");
+      expect(listed).toHaveLength(0);
+    });
+
+    it("should handle concurrent hive registrations", () => {
+      const configs = [
+        createHiveConfig({ id: "hive-1", name: "Hive 1" }),
+        createHiveConfig({ id: "hive-2", name: "Hive 2" }),
+        createHiveConfig({ id: "hive-3", name: "Hive 3" }),
+      ];
+
+      configs.forEach((config) => hiveManager.registerHive(config));
+
+      const hives = hiveManager.listHives();
+      expect(hives).toHaveLength(3);
+      expect(hives.map((h) => h.id).sort()).toEqual(["hive-1", "hive-2", "hive-3"]);
+    });
+  });
+
+  describe("error conditions", () => {
+    it("should throw when creating worktree for hive without repositories", () => {
+      expect(() => {
+        hiveManager.registerHive(createHiveConfig({ repositories: [] }));
+      }).toThrow(HiveError);
+      expect(() => {
+        hiveManager.registerHive(createHiveConfig({ repositories: [] }));
+      }).toThrow(/must have at least one repository/);
+    });
+
+    it("should preserve worktree status during failed operations", async () => {
+      hiveManager.registerHive(createHiveConfig());
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      hiveManager.assignDroneToWorktree(worktree.id, "drone-1");
+
+      try {
+        hiveManager.assignDroneToWorktree(worktree.id, "drone-2");
+      } catch {
+        // Expected error
+      }
+
+      const updatedWorktree = hiveManager.getWorktree(worktree.id);
+      expect(updatedWorktree?.droneId).toBe("drone-1");
+      expect(updatedWorktree?.status).toBe("in-use");
+    });
+
+    it("should emit worktree:error event on removal failure", async () => {
+      hiveManager.registerHive(createHiveConfig());
+      const worktree = await hiveManager.createWorktree("test-hive", {
+        repositoryName: "main",
+        newBranch: "feature-1",
+      });
+
+      const listener = vi.fn();
+      hiveManager.on("worktree:error", listener);
+
+      mockWorktreeManager.remove = vi.fn().mockResolvedValue({
+        success: false,
+        error: new Error("Removal failed"),
+      });
+
+      await expect(hiveManager.removeWorktree(worktree.id)).rejects.toThrow();
+
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(expect.any(Error), worktree.id);
+    });
+
+    it("should handle invalid worktree config gracefully", async () => {
+      hiveManager.registerHive(createHiveConfig());
+
+      mockWorktreeManager.create = vi.fn().mockResolvedValue({
+        success: false,
+        error: new Error("Invalid config"),
+      });
+
+      await expect(
+        hiveManager.createWorktree("test-hive", {
+          repositoryName: "main",
+          newBranch: "feature-1",
+        })
+      ).rejects.toThrow(WorktreeError);
     });
   });
 });

@@ -479,11 +479,9 @@ describe("GitWorktreeCell", () => {
       await expect(cell.attach(mockContext)).rejects.toThrow();
 
       expect(errorHandler).toHaveBeenCalledOnce();
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      const expectedError = expect.objectContaining({
-        message: expect.stringContaining("Failed to create worktree"),
-      });
-      expect(errorHandler).toHaveBeenCalledWith(expectedError);
+      const calledError = errorHandler.mock.calls[0]?.[0] as Error | undefined;
+      expect(calledError).toBeDefined();
+      expect(calledError?.message).toContain("Failed to create worktree");
     });
   });
 

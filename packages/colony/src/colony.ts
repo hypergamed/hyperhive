@@ -68,6 +68,9 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   private readonly _hiveManager: HiveManager;
   private readonly _taskQueue: TaskQueue | null;
   private readonly _hivesV2 = new Map<string, HiveV2>();
+  private readonly _processingLocks = new Map<string, boolean>();
+  private _disposed = false;
+  private _eventCleanupFns: (() => void)[] = [];
 
   constructor(config?: ColonyConfig) {
     super();
@@ -88,28 +91,75 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       this._taskQueue = config?.taskQueue ?? new InMemoryTaskQueue();
     }
 
+    // Set up event forwarding with cleanup tracking
+    this.setupEventForwarding();
+  }
+
+  /**
+   * Sets up event forwarding from HiveManager and TaskQueue to Colony.
+   * Tracks cleanup functions for proper disposal.
+   */
+  private setupEventForwarding(): void {
     // Forward HiveManager events to Colony events
-    this._hiveManager.on("hive:registered", (hive) => {
+    const hiveRegisteredHandler = (hive: Hive) => {
       this.emit("hive:registered", hive);
+    };
+    this._hiveManager.on("hive:registered", hiveRegisteredHandler);
+    this._eventCleanupFns.push(() => {
+      this._hiveManager.off("hive:registered", hiveRegisteredHandler);
     });
-    this._hiveManager.on("hive:removed", (hiveId) => {
+
+    const hiveRemovedHandler = (hiveId: string) => {
       this.emit("hive:removed", hiveId);
+    };
+    this._hiveManager.on("hive:removed", hiveRemovedHandler);
+    this._eventCleanupFns.push(() => {
+      this._hiveManager.off("hive:removed", hiveRemovedHandler);
     });
-    this._hiveManager.on("worktree:created", (worktree) => {
+
+    const worktreeCreatedHandler = (worktree: WorktreeInfo) => {
       this.emit("worktree:created", worktree);
+    };
+    this._hiveManager.on("worktree:created", worktreeCreatedHandler);
+    this._eventCleanupFns.push(() => {
+      this._hiveManager.off("worktree:created", worktreeCreatedHandler);
     });
-    this._hiveManager.on("worktree:removed", (worktreeId, hiveId) => {
+
+    const worktreeRemovedHandler = (worktreeId: string, hiveId: string) => {
       this.emit("worktree:removed", worktreeId, hiveId);
+    };
+    this._hiveManager.on("worktree:removed", worktreeRemovedHandler);
+    this._eventCleanupFns.push(() => {
+      this._hiveManager.off("worktree:removed", worktreeRemovedHandler);
     });
 
     // Forward TaskQueue events to Colony events
     if (this._taskQueue) {
-      this._taskQueue.on("task:queued", (task) => {
+      const taskQueuedHandler = (task: QueuedTask) => {
         this.emit("task:queued", task);
+      };
+      this._taskQueue.on("task:queued", taskQueuedHandler);
+      this._eventCleanupFns.push(() => {
+        this._taskQueue?.off("task:queued", taskQueuedHandler);
       });
-      this._taskQueue.on("task:dequeued", (taskId, hiveId) => {
+
+      const taskDequeuedHandler = (taskId: string, hiveId: string) => {
         this.emit("task:dequeued", taskId, hiveId);
+      };
+      this._taskQueue.on("task:dequeued", taskDequeuedHandler);
+      this._eventCleanupFns.push(() => {
+        this._taskQueue?.off("task:dequeued", taskDequeuedHandler);
       });
+    }
+  }
+
+  /**
+   * Checks if the colony has been disposed and throws an error if so.
+   * @throws {Error} If the colony has been disposed
+   */
+  private checkDisposed(): void {
+    if (this._disposed) {
+      throw new Error("Cannot use colony after disposal");
     }
   }
 
@@ -126,6 +176,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    *
    * @param config - Drone configuration
    * @returns The newly created Drone
+   * @throws {Error} If the colony has been disposed
    *
    * @example
    * ```typescript
@@ -137,6 +188,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * ```
    */
   async hatch(config: DroneConfig): Promise<Drone> {
+    this.checkDisposed();
+
     // Apply beforeHatch hook if defined
     let finalConfig = config;
     if (this._hooks.beforeHatch) {
@@ -182,6 +235,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * @param sessionId - The SDK session ID to resume
    * @param config - Drone configuration (cwd is required)
    * @returns A new Drone configured to resume the session
+   * @throws {Error} If the colony has been disposed
    *
    * @example
    * ```typescript
@@ -194,6 +248,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * ```
    */
   async recall(sessionId: string, config: DroneConfig): Promise<Drone> {
+    this.checkDisposed();
+
     // Apply beforeHatch hook if defined
     let finalConfig = config;
     if (this._hooks.beforeHatch) {
@@ -280,8 +336,27 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
       // Process next queued task if applicable
       if (hiveId && repositoryName) {
-        this.processNextQueuedTask(hiveId, repositoryName).catch((error: unknown) => {
-          this.emit("error", error instanceof Error ? error : new Error(String(error)));
+        // Use setImmediate to defer processing until after the current call stack completes
+        setImmediate(() => {
+          // Check processing lock and active drone to avoid race condition
+          if (this.isProcessing(hiveId, repositoryName)) {
+            return;
+          }
+          if (this.hasActiveDroneForRepo(hiveId, repositoryName)) {
+            return;
+          }
+
+          // Set processing lock
+          this.setProcessing(hiveId, repositoryName, true);
+
+          this.processNextQueuedTask(hiveId, repositoryName)
+            .catch((error: unknown) => {
+              this.emit("error", error instanceof Error ? error : new Error(String(error)));
+            })
+            .finally(() => {
+              // Always release the lock
+              this.setProcessing(hiveId, repositoryName, false);
+            });
         });
       }
     }
@@ -361,6 +436,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    *
    * @param config - Hive configuration
    * @returns The registered hive
+   * @throws {Error} If the colony has been disposed
    *
    * @example
    * ```typescript
@@ -373,6 +449,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * ```
    */
   registerHive(config: HiveConfig): Hive {
+    this.checkDisposed();
     return this._hiveManager.registerHive(config);
   }
 
@@ -526,6 +603,44 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   // ============================================
 
   /**
+   * Gets a unique key for tracking processing locks per hive/repository.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns A unique key for the hive/repository combination
+   */
+  private getProcessingKey(hiveId: string, repositoryName: string): string {
+    return `${hiveId}:${repositoryName}`;
+  }
+
+  /**
+   * Checks if task processing is currently in progress for a hive/repository.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns true if processing is in progress
+   */
+  private isProcessing(hiveId: string, repositoryName: string): boolean {
+    return this._processingLocks.get(this.getProcessingKey(hiveId, repositoryName)) === true;
+  }
+
+  /**
+   * Sets or clears the processing lock for a hive/repository.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @param value - true to set the lock, false to clear it
+   */
+  private setProcessing(hiveId: string, repositoryName: string, value: boolean): void {
+    const key = this.getProcessingKey(hiveId, repositoryName);
+    if (value) {
+      this._processingLocks.set(key, true);
+    } else {
+      this._processingLocks.delete(key);
+    }
+  }
+
+  /**
    * Checks if there's an active drone working in a hive/repository combination.
    * Used to determine if a new task can be processed immediately.
    *
@@ -555,6 +670,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    *
    * @param config - Queued task configuration
    * @returns The task ID
+   * @throws {Error} If the colony has been disposed or task queue is not enabled
    *
    * @example
    * ```typescript
@@ -569,6 +685,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * ```
    */
   async enqueueTask(config: QueuedTaskConfig): Promise<string> {
+    this.checkDisposed();
+
     if (!this._taskQueue) {
       throw new Error("Task queue is not enabled");
     }
@@ -578,15 +696,29 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     // Try to process immediately if there's no active drone for this hive/repo
     // Use setImmediate to defer processing until after the current call stack completes
     // This ensures the task is returned to the caller before being dequeued for processing
-    if (!this.hasActiveDroneForRepo(config.hiveId, config.repositoryName)) {
-      setImmediate(() => {
-        this.processNextQueuedTask(config.hiveId, config.repositoryName).catch((error: unknown) => {
+    setImmediate(() => {
+      // Check processing lock and active drone inside setImmediate to avoid race condition
+      if (this.isProcessing(config.hiveId, config.repositoryName)) {
+        return;
+      }
+      if (this.hasActiveDroneForRepo(config.hiveId, config.repositoryName)) {
+        return;
+      }
+
+      // Set processing lock
+      this.setProcessing(config.hiveId, config.repositoryName, true);
+
+      this.processNextQueuedTask(config.hiveId, config.repositoryName)
+        .catch((error: unknown) => {
           // Errors during task processing should already be handled by processNextQueuedTask
           // This catch is a safety net for any unexpected errors
           this.emit("error", error instanceof Error ? error : new Error(String(error)));
+        })
+        .finally(() => {
+          // Always release the lock
+          this.setProcessing(config.hiveId, config.repositoryName, false);
         });
-      });
-    }
+    });
 
     return taskId;
   }
@@ -691,6 +823,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    *
    * @param config - Hive v2 configuration
    * @returns The created HiveV2 instance
+   * @throws {Error} If the colony has been disposed
    *
    * @example
    * ```typescript
@@ -709,6 +842,8 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * ```
    */
   createHive(config: HiveConfigV2): HiveV2 {
+    this.checkDisposed();
+
     // Build options object conditionally to satisfy exactOptionalPropertyTypes
     const options: {
       colonyDefaults?: ColonyDefaults;
@@ -728,7 +863,17 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
     this._hivesV2.set(hive.id, hive);
 
-    // Forward cell events from hive to colony
+    /**
+     * Forward V2 hive events to Colony events.
+     *
+     * V2 events are mapped to V1-compatible events:
+     * - cell:added → cell:added (forwarded as-is)
+     * - cell:removed → cell:removed (forwarded as-is)
+     * - drone:spawned → drone:hatched (with all fields including cellId)
+     * - drone:retired → drone:retired (forwarded as-is)
+     *
+     * Note: V2 drones have cellId instead of worktreeId.
+     */
     hive.on("cell:added", (cellInfo) => {
       this.emit("cell:added", cellInfo, hive.id);
     });
@@ -737,16 +882,20 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
       this.emit("cell:removed", cellId, hive.id);
     });
 
-    // Forward drone events from hive to colony
-    // Map hive events to colony events with consistent naming
     hive.on("drone:spawned", (droneInfo) => {
       this.emit("drone:hatched", {
         id: droneInfo.id,
         sessionId: droneInfo.sessionId,
+        hiveId: droneInfo.hiveId,
         cwd: droneInfo.cwd,
         status: droneInfo.status,
         createdAt: droneInfo.createdAt,
         metadata: droneInfo.metadata,
+        // V2 specific - included for consumers that need it
+        cellId: droneInfo.cellId,
+        prompt: droneInfo.prompt,
+        // V1 worktreeId is undefined for V2 drones
+        worktreeId: undefined,
       });
     });
 
@@ -858,5 +1007,52 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
 
     // Remove from tracking
     this._hivesV2.delete(hiveId);
+  }
+
+  // ============================================
+  // Resource Cleanup Methods
+  // ============================================
+
+  /**
+   * Dispose of the colony and clean up all resources.
+   * After disposal, the colony cannot be used.
+   * This operation is idempotent - calling multiple times is safe.
+   *
+   * @example
+   * ```typescript
+   * const colony = new AIColony();
+   * // ... use colony ...
+   * colony.dispose();
+   * ```
+   */
+  dispose(): void {
+    if (this._disposed) {
+      return;
+    }
+    this._disposed = true;
+
+    // Clean up event listeners
+    for (const cleanup of this._eventCleanupFns) {
+      cleanup();
+    }
+    this._eventCleanupFns = [];
+
+    // Clean up all drones
+    for (const drone of this._drones.values()) {
+      drone.retire();
+    }
+    this._drones.clear();
+
+    // Clean up all V2 hives
+    for (const hive of this._hivesV2.values()) {
+      hive.removeAllListeners();
+    }
+    this._hivesV2.clear();
+
+    // Clean up processing locks
+    this._processingLocks.clear();
+
+    // Remove all colony event listeners
+    this.removeAllListeners();
   }
 }

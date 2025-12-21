@@ -50,7 +50,7 @@ export class GitWorktreeCellError extends Error {
 export class GitWorktreeCell extends BaseCell {
   override readonly type = "git-worktree" as const;
 
-  private config: GitWorktreeCellConfig;
+  private readonly config: GitWorktreeCellConfig;
   private worktreePath: string | undefined;
   private repositoryPath: string | undefined;
 
@@ -61,6 +61,9 @@ export class GitWorktreeCell extends BaseCell {
    */
   constructor(config: GitWorktreeCellConfig) {
     super("git-worktree");
+    if (!config.repository || config.repository.trim() === "") {
+      throw new Error("Repository name is required");
+    }
     this.config = config;
   }
 
@@ -163,11 +166,24 @@ export class GitWorktreeCell extends BaseCell {
       const command = `git ${args.join(" ")}`;
 
       // Execute git worktree add
-      await execAsync(command, { cwd: this.repositoryPath });
-
-      // Successfully attached
-      this.setHiveId(context.hiveId);
-      this.setStatus("idle");
+      try {
+        await execAsync(command, { cwd: this.repositoryPath });
+        this.setHiveId(context.hiveId);
+        this.setStatus("idle");
+      } catch (error) {
+        // Cleanup worktree if it was created
+        if (this.worktreePath) {
+          try {
+            await execAsync(`git worktree remove --force ${this.worktreePath}`, {
+              cwd: this.repositoryPath,
+            });
+          } catch {
+            // Ignore cleanup errors - best effort
+          }
+          this.worktreePath = undefined;
+        }
+        throw error;
+      }
     } catch (error) {
       this.setStatus("error");
 
@@ -264,7 +280,7 @@ export class GitWorktreeCell extends BaseCell {
     this.ensureAttached();
 
     const workingDir = this.getWorkingDirectory();
-    const cwd = options?.cwd ? path.resolve(workingDir, options.cwd) : workingDir;
+    const cwd = options?.cwd ? this.validatePath(options.cwd) : workingDir;
 
     try {
       const execOptions: Parameters<typeof execAsync>[1] = {
@@ -315,7 +331,7 @@ export class GitWorktreeCell extends BaseCell {
   async readFile(filePath: string): Promise<string> {
     this.ensureAttached();
 
-    const absolutePath = path.resolve(this.getWorkingDirectory(), filePath);
+    const absolutePath = this.validatePath(filePath);
 
     try {
       return await fs.readFile(absolutePath, "utf-8");
@@ -338,7 +354,7 @@ export class GitWorktreeCell extends BaseCell {
   async writeFile(filePath: string, content: string): Promise<void> {
     this.ensureAttached();
 
-    const absolutePath = path.resolve(this.getWorkingDirectory(), filePath);
+    const absolutePath = this.validatePath(filePath);
 
     try {
       // Ensure parent directory exists
@@ -392,7 +408,7 @@ export class GitWorktreeCell extends BaseCell {
   async fileExists(filePath: string): Promise<boolean> {
     this.ensureAttached();
 
-    const absolutePath = path.resolve(this.getWorkingDirectory(), filePath);
+    const absolutePath = this.validatePath(filePath);
 
     try {
       await fs.access(absolutePath);

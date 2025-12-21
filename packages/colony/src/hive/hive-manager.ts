@@ -105,6 +105,7 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
    * @param hiveId - The hive ID to remove
    * @param options - Removal options
    * @throws {HiveError} If hive has active worktrees and forceRemoveWorktrees is false
+   * @throws {AggregateError} If one or more worktree removals fail
    */
   async removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void> {
     const hive = this._hives.get(hiveId);
@@ -120,14 +121,26 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
       );
     }
 
-    // Remove all worktrees
+    // Remove all worktrees, collecting errors
+    const errors: Error[] = [];
     for (const worktreeId of worktreeIds) {
-      await this.removeWorktree(worktreeId, { force: true });
+      try {
+        await this.removeWorktree(worktreeId, { force: true });
+      } catch (error) {
+        errors.push(error instanceof Error ? error : new Error(String(error)));
+      }
     }
 
     this._hives.delete(hiveId);
     this._worktreesByHive.delete(hiveId);
     this.emit("hive:removed", hiveId);
+
+    if (errors.length > 0) {
+      throw new AggregateError(
+        errors,
+        `Failed to remove ${String(errors.length)} worktree${errors.length === 1 ? "" : "s"} from hive ${hiveId}`
+      );
+    }
   }
 
   /**
@@ -290,7 +303,7 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
    *
    * @param worktreeId - The worktree ID
    * @param options - Removal options
-   * @throws {WorktreeError} If worktree is in use and force is false
+   * @throws {WorktreeError} If worktree is in use and force is false, or if removal fails
    */
   async removeWorktree(worktreeId: string, options?: { force?: boolean }): Promise<void> {
     const worktree = this._worktrees.get(worktreeId);
@@ -309,9 +322,7 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
     if (!result.success) {
       const error = result.error ?? new Error("Remove failed");
       this.emit("worktree:error", error, worktreeId);
-      if (!options?.force) {
-        throw error;
-      }
+      throw error;
     }
 
     // Release drone if force removing

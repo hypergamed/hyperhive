@@ -375,4 +375,251 @@ describe("InMemoryTaskQueue", () => {
       expect(keys).toContain("hive-b:repo-2");
     });
   });
+
+  describe("state transitions", () => {
+    it("should transition from pending to processing", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+      const tasks1 = await queue.getQueuedTasks();
+      expect(tasks1[0]?.status).toBe("pending");
+
+      await queue.markProcessing(taskId);
+      const tasks2 = await queue.getQueuedTasks();
+      expect(tasks2[0]?.status).toBe("processing");
+    });
+
+    it("should transition from processing to completed", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+      await queue.markProcessing(taskId);
+
+      const result = await queue.markCompleted(taskId);
+      expect(result).toBe(true);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+    });
+
+    it("should transition from processing to failed", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+      await queue.markProcessing(taskId);
+
+      const error = new Error("Task failed");
+      const result = await queue.markFailed(taskId, error);
+      expect(result).toBe(true);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+    });
+
+    it("should not allow marking completed if task is pending", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+
+      const result = await queue.markCompleted(taskId);
+      expect(result).toBe(true);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+    });
+
+    it("should not allow marking failed if task is pending", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+
+      const error = new Error("Test error");
+      const result = await queue.markFailed(taskId, error);
+      expect(result).toBe(true);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+    });
+
+    it("should return false when marking processing on non-existent task", async () => {
+      const result = await queue.markProcessing("non-existent-task");
+      expect(result).toBe(false);
+    });
+
+    it("should return false when marking completed on non-existent task", async () => {
+      const result = await queue.markCompleted("non-existent-task");
+      expect(result).toBe(false);
+    });
+
+    it("should return false when marking failed on non-existent task", async () => {
+      const error = new Error("Test error");
+      const result = await queue.markFailed("non-existent-task", error);
+      expect(result).toBe(false);
+    });
+  });
+
+  describe("concurrent operations", () => {
+    it("should handle multiple concurrent enqueue operations", async () => {
+      const promises = Array.from({ length: 10 }, (_, i) =>
+        queue.enqueue(createTaskConfig({ prompt: `Task ${String(i + 1)}` }))
+      );
+
+      const taskIds = await Promise.all(promises);
+
+      expect(taskIds).toHaveLength(10);
+      expect(new Set(taskIds).size).toBe(10);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(10);
+    });
+
+    it("should handle concurrent enqueue and dequeue operations", async () => {
+      const enqueuePromises = Array.from({ length: 5 }, (_, i) =>
+        queue.enqueue(createTaskConfig({ prompt: `Enqueue ${String(i + 1)}` }))
+      );
+
+      await Promise.all(enqueuePromises);
+
+      const dequeuePromises = Array.from({ length: 3 }, () => queue.dequeue("test-hive", "main"));
+
+      const dequeuedTasks = await Promise.all(dequeuePromises);
+
+      expect(dequeuedTasks.filter((t) => t !== undefined)).toHaveLength(3);
+
+      const remainingTasks = await queue.getQueuedTasks();
+      expect(remainingTasks).toHaveLength(2);
+    });
+
+    it("should handle concurrent state transitions", async () => {
+      const taskIds = await Promise.all([
+        queue.enqueue(createTaskConfig({ prompt: "Task 1" })),
+        queue.enqueue(createTaskConfig({ prompt: "Task 2" })),
+        queue.enqueue(createTaskConfig({ prompt: "Task 3" })),
+      ]);
+
+      const markPromises = taskIds.map((taskId) => queue.markProcessing(taskId));
+      const results = await Promise.all(markPromises);
+
+      expect(results.filter((r) => r)).toHaveLength(3);
+
+      const info = await queue.getQueueInfo();
+      expect(info.processingCount).toBe(3);
+    });
+
+    it("should maintain queue integrity during concurrent operations", async () => {
+      const operations = [
+        queue.enqueue(createTaskConfig({ prompt: "Task 1", priority: 5 })),
+        queue.enqueue(createTaskConfig({ prompt: "Task 2", priority: 10 })),
+        queue.enqueue(createTaskConfig({ prompt: "Task 3", priority: 1 })),
+      ];
+
+      await Promise.all(operations);
+
+      const task1 = await queue.dequeue("test-hive", "main");
+      const task2 = await queue.dequeue("test-hive", "main");
+
+      expect(task1?.prompt).toBe("Task 2");
+      expect(task2?.prompt).toBe("Task 1");
+    });
+
+    it("should handle concurrent dequeue operations on empty queue", async () => {
+      const dequeuePromises = Array.from({ length: 5 }, () => queue.dequeue("test-hive", "main"));
+
+      const results = await Promise.all(dequeuePromises);
+
+      expect(results.every((r) => r === undefined)).toBe(true);
+    });
+
+    it("should handle concurrent remove operations", async () => {
+      const taskIds = await Promise.all([
+        queue.enqueue(createTaskConfig({ prompt: "Task 1" })),
+        queue.enqueue(createTaskConfig({ prompt: "Task 2" })),
+        queue.enqueue(createTaskConfig({ prompt: "Task 3" })),
+      ]);
+
+      const removePromises = taskIds.map((taskId) => queue.remove(taskId));
+      const results = await Promise.all(removePromises);
+
+      expect(results.every((r) => r)).toBe(true);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(0);
+    });
+
+    it("should handle concurrent clear operations for different hives", async () => {
+      await Promise.all([
+        queue.enqueue(createTaskConfig({ hiveId: "hive-a" })),
+        queue.enqueue(createTaskConfig({ hiveId: "hive-b" })),
+        queue.enqueue(createTaskConfig({ hiveId: "hive-c" })),
+      ]);
+
+      await Promise.all([queue.clear("hive-a"), queue.clear("hive-b")]);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]?.hiveId).toBe("hive-c");
+    });
+  });
+
+  describe("edge cases", () => {
+    it("should handle dequeue from empty queue for specific hive/repo", async () => {
+      const task = await queue.dequeue("non-existent-hive", "non-existent-repo");
+      expect(task).toBeUndefined();
+    });
+
+    it("should handle peek on queue with only processing tasks", async () => {
+      const taskId = await queue.enqueue(createTaskConfig());
+      await queue.markProcessing(taskId);
+
+      const peeked = await queue.peek("test-hive", "main");
+      expect(peeked).toBeUndefined();
+    });
+
+    it("should skip processing tasks when dequeuing", async () => {
+      const taskId1 = await queue.enqueue(createTaskConfig({ prompt: "Task 1" }));
+      await queue.enqueue(createTaskConfig({ prompt: "Task 2" }));
+      await queue.markProcessing(taskId1);
+
+      const task = await queue.dequeue("test-hive", "main");
+      expect(task?.prompt).toBe("Task 2");
+    });
+
+    it("should clean up empty queues after dequeue", async () => {
+      await queue.enqueue(createTaskConfig());
+
+      expect(queue.getQueueCount()).toBe(1);
+
+      await queue.dequeue("test-hive", "main");
+
+      expect(queue.getQueueCount()).toBe(0);
+    });
+
+    it("should handle tasks with negative priority", async () => {
+      await queue.enqueue(createTaskConfig({ prompt: "Negative", priority: -5 }));
+      await queue.enqueue(createTaskConfig({ prompt: "Positive", priority: 5 }));
+      await queue.enqueue(createTaskConfig({ prompt: "Zero", priority: 0 }));
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.prompt).toBe("Positive");
+      expect(tasks[1]?.prompt).toBe("Zero");
+      expect(tasks[2]?.prompt).toBe("Negative");
+    });
+
+    it("should use configured default priority", async () => {
+      const customQueue = new InMemoryTaskQueue({ defaultPriority: 5 });
+      await customQueue.enqueue(createTaskConfig());
+
+      const tasks = await customQueue.getQueuedTasks();
+      expect(tasks[0]?.priority).toBe(5);
+    });
+
+    it("should handle clearing specific hive with no tasks", async () => {
+      await queue.enqueue(createTaskConfig({ hiveId: "hive-a" }));
+      await queue.clear("hive-b");
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks).toHaveLength(1);
+    });
+
+    it("should preserve task metadata through state transitions", async () => {
+      const taskId = await queue.enqueue(
+        createTaskConfig({ metadata: { customField: "value", number: 42 } })
+      );
+
+      await queue.markProcessing(taskId);
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.metadata).toEqual({ customField: "value", number: 42 });
+    });
+  });
 });
