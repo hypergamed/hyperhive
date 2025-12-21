@@ -14,6 +14,81 @@ import { GitWorktreeError } from "./errors";
 const execAsync = promisify(exec);
 
 /**
+ * Validate that a branch name doesn't contain dangerous shell metacharacters.
+ *
+ * @param branchName - The branch name to validate
+ * @param fieldName - The name of the field (for error messages)
+ * @throws {Error} If the branch name contains dangerous characters
+ */
+function validateBranchName(branchName: string, fieldName: string): void {
+  // Check for shell metacharacters that could enable command injection
+  const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+  if (dangerousChars.test(branchName)) {
+    throw new Error(
+      `Invalid ${fieldName}: "${branchName}" contains dangerous shell metacharacters`
+    );
+  }
+}
+
+/**
+ * Validate that a repository name doesn't contain dangerous characters.
+ *
+ * @param repositoryName - The repository name to validate
+ * @throws {Error} If the repository name contains dangerous characters
+ */
+function validateRepositoryName(repositoryName: string): void {
+  // Check for shell metacharacters that could enable command injection
+  const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+  if (dangerousChars.test(repositoryName)) {
+    throw new Error(
+      `Invalid repository name: "${repositoryName}" contains dangerous shell metacharacters`
+    );
+  }
+
+  // Check for path traversal sequences
+  if (
+    repositoryName.includes("..") ||
+    repositoryName.includes("/") ||
+    repositoryName.includes("\\")
+  ) {
+    throw new Error(
+      `Invalid repository name: "${repositoryName}" contains path traversal sequences`
+    );
+  }
+}
+
+/**
+ * Validate that a suffix doesn't contain dangerous characters.
+ *
+ * @param suffix - The suffix to validate
+ * @throws {Error} If the suffix contains dangerous characters
+ */
+function validateSuffix(suffix: string): void {
+  // Check for path traversal sequences
+  if (suffix.includes("..") || suffix.includes("/") || suffix.includes("\\")) {
+    throw new Error(`Invalid suffix: "${suffix}" contains path traversal sequences`);
+  }
+
+  // Check for shell metacharacters that could enable command injection
+  const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+  if (dangerousChars.test(suffix)) {
+    throw new Error(`Invalid suffix: "${suffix}" contains dangerous shell metacharacters`);
+  }
+}
+
+/**
+ * Escape a shell argument to prevent command injection.
+ *
+ * @param arg - The argument to escape
+ * @returns The escaped argument safe for shell execution
+ */
+function escapeShellArg(arg: string): string {
+  // Replace single quotes with '\'' (end quote, escaped quote, start quote)
+  // This is the safest way to escape for POSIX shells
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/**
  * Generates a unique worktree ID.
  */
 function generateWorktreeId(): string {
@@ -22,6 +97,18 @@ function generateWorktreeId(): string {
 
 /**
  * Default implementation of WorktreeManager using git CLI.
+ *
+ * Thread-safety & Concurrency:
+ * This class interacts with the file system and git, which are external resources.
+ * Concurrent operations on the same repository may lead to conflicts:
+ * - create(): Multiple concurrent calls with the same branch may conflict
+ * - remove(): Safe to call concurrently on different worktrees
+ * - Callers should coordinate concurrent worktree creation for the same branch
+ *
+ * Expected usage pattern:
+ * - HiveManager coordinates worktree assignment to prevent conflicts
+ * - Worktree creation is typically sequential per repository
+ * - Worktree removal can happen concurrently if worktrees are independent
  */
 export class DefaultWorktreeManager implements WorktreeManager {
   /**
@@ -47,14 +134,19 @@ export class DefaultWorktreeManager implements WorktreeManager {
    * @returns true if branch exists
    */
   async branchExists(repositoryPath: string, branch: string): Promise<boolean> {
+    // Validate branch name before using it
+    validateBranchName(branch, "branch");
+
     try {
       // Check both local and remote branches
-      await execAsync(`git rev-parse --verify "${branch}"`, { cwd: repositoryPath });
+      await execAsync(`git rev-parse --verify ${escapeShellArg(branch)}`, { cwd: repositoryPath });
       return true;
     } catch {
       // Also check remote branches (e.g., origin/main)
       try {
-        await execAsync(`git rev-parse --verify "origin/${branch}"`, { cwd: repositoryPath });
+        await execAsync(`git rev-parse --verify ${escapeShellArg(`origin/${branch}`)}`, {
+          cwd: repositoryPath,
+        });
         return true;
       } catch {
         return false;
@@ -83,11 +175,37 @@ export class DefaultWorktreeManager implements WorktreeManager {
     worktreeBaseDir: string,
     config: WorktreeConfig
   ): Promise<WorktreeOperationResult> {
+    // Validate repository name
+    validateRepositoryName(config.repositoryName);
+
+    // Validate repository path is absolute
+    if (!path.isAbsolute(repositoryPath)) {
+      const gitError = new GitWorktreeError(
+        `Repository path must be absolute: ${repositoryPath}`,
+        hiveId,
+        config.repositoryName,
+        ""
+      );
+      return { success: false, error: gitError };
+    }
+
     const worktreeId = generateWorktreeId();
     const suffix = config.suffix ?? worktreeId;
+
+    // Validate suffix for path traversal
+    validateSuffix(suffix);
+
     const worktreePath = path.join(worktreeBaseDir, `${config.repositoryName}-${suffix}`);
 
     try {
+      // Validate branch names before using them
+      if (config.branch) {
+        validateBranchName(config.branch, "branch");
+      }
+      if (config.newBranch) {
+        validateBranchName(config.newBranch, "newBranch");
+      }
+
       // Validate repository path
       const isValidRepo = await this.isGitRepository(repositoryPath);
       if (!isValidRepo) {
@@ -108,7 +226,7 @@ export class DefaultWorktreeManager implements WorktreeManager {
             `Branch "${config.branch}" does not exist in repository`,
             hiveId,
             config.repositoryName,
-            `git rev-parse --verify "${config.branch}"`
+            `git rev-parse --verify ${escapeShellArg(config.branch)}`
           );
           return { success: false, error: gitError };
         }
@@ -117,20 +235,18 @@ export class DefaultWorktreeManager implements WorktreeManager {
       // Ensure base directory exists
       await fs.mkdir(worktreeBaseDir, { recursive: true });
 
-      // Build git worktree command
-      const args = ["worktree", "add"];
+      // Build git worktree command with proper escaping
+      let command = "git worktree add";
 
       if (config.newBranch) {
-        args.push("-b", config.newBranch);
+        command += ` -b ${escapeShellArg(config.newBranch)}`;
       }
 
-      args.push(worktreePath);
+      command += ` ${escapeShellArg(worktreePath)}`;
 
       if (config.branch && !config.newBranch) {
-        args.push(config.branch);
+        command += ` ${escapeShellArg(config.branch)}`;
       }
-
-      const command = `git ${args.join(" ")}`;
 
       await execAsync(command, { cwd: repositoryPath });
 
@@ -209,13 +325,12 @@ export class DefaultWorktreeManager implements WorktreeManager {
         }
       }
 
-      const args = ["worktree", "remove"];
+      // Build git worktree remove command with proper escaping
+      let command = "git worktree remove";
       if (force) {
-        args.push("--force");
+        command += " --force";
       }
-      args.push(worktree.path);
-
-      const command = `git ${args.join(" ")}`;
+      command += ` ${escapeShellArg(worktree.path)}`;
 
       await execAsync(command, { cwd: mainRepoPath });
 

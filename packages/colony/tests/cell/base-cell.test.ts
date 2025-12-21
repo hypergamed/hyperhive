@@ -692,6 +692,25 @@ describe("BaseCell", () => {
       expect(cell.isAttached()).toBe(false);
     });
 
+    it("should clear lastError when resetting", async () => {
+      await cell.attach(mockContext);
+
+      // Simulate an error
+      const testError = new Error("Test error");
+      (cell as unknown as { _lastError: Error | undefined })._lastError = testError;
+      cell.setErrorStatus();
+
+      expect(cell.lastError).toBe(testError);
+
+      // detach() doesn't work on error status cells, so we need to manually clear hiveId
+      (cell as unknown as { _hiveId: string | undefined })._hiveId = undefined;
+
+      cell.reset();
+
+      expect(cell.lastError).toBeUndefined();
+      expect(cell.status).toBe("pending");
+    });
+
     it("should throw when trying to reset cell not in error state", async () => {
       expect(() => {
         cell.reset();
@@ -723,6 +742,51 @@ describe("BaseCell", () => {
         cell.reset();
       }).not.toThrow();
       expect(cell.status).toBe("pending");
+    });
+  });
+
+  describe("Error tracking and context", () => {
+    it("should track lastError when emitError is called", () => {
+      const testError = new Error("Test error message");
+
+      expect(cell.lastError).toBeUndefined();
+
+      // Add error handler to prevent unhandled error
+      const errorHandler = vi.fn();
+      cell.on("error", errorHandler);
+
+      (cell as unknown as { emitError: (error: Error) => void }).emitError(testError);
+
+      expect(cell.lastError).toBe(testError);
+      expect(cell.status).toBe("error");
+      expect(errorHandler).toHaveBeenCalledOnce();
+      expect(errorHandler).toHaveBeenCalledWith(testError);
+    });
+
+    it("should provide createCellError helper with cell context", () => {
+      const originalError = new Error("Original error");
+      const cellError = (
+        cell as unknown as { createCellError: (msg: string, cause?: unknown) => Error }
+      ).createCellError("Operation failed", originalError);
+
+      expect(cellError.message).toContain("[Cell test-cell-1]");
+      expect(cellError.message).toContain("Operation failed");
+      expect(cellError.cause).toBe(originalError);
+    });
+
+    it("should create error without cause when none provided", () => {
+      const cellError = (
+        cell as unknown as { createCellError: (msg: string, cause?: unknown) => Error }
+      ).createCellError("Simple error");
+
+      expect(cellError.message).toContain("[Cell test-cell-1]");
+      expect(cellError.message).toContain("Simple error");
+      expect(cellError.cause).toBeUndefined();
+    });
+
+    it("should have lastError undefined initially", () => {
+      const newCell = new TestCell();
+      expect(newCell.lastError).toBeUndefined();
     });
   });
 });

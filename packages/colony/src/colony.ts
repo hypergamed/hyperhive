@@ -281,6 +281,21 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
   async recall(sessionId: string, config: DroneConfig): Promise<Drone> {
     this.checkDisposed();
 
+    // Validate sessionId
+    if (!sessionId || sessionId.trim().length === 0) {
+      throw new Error("Session ID cannot be empty");
+    }
+
+    if (sessionId.length > 200) {
+      throw new Error("Session ID cannot exceed 200 characters");
+    }
+
+    if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+      throw new Error(
+        "Session ID must contain only alphanumeric characters, underscores, and hyphens"
+      );
+    }
+
     // Apply beforeHatch hook if defined
     let finalConfig = config;
     if (this._hooks.beforeHatch) {
@@ -345,11 +360,14 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    *
    * Error handling:
    * - Silently returns if drone not found (no throw, no emit)
+   * - Throws Error if droneId format is invalid
    * - Worktree cleanup errors are emitted via 'error' event
    * - Queue processing errors are emitted via 'error' event
    *
    * Cleanup behavior:
-   * - Calls drone.retire() which triggers onRetire callback
+   * - Calls drone.retire() which calls drone.dispose() internally
+   * - drone.dispose() cleans up all event listeners and internal state
+   * - Triggers onRetire callback to remove drone from tracking
    * - Removes drone from colony tracking (_drones map)
    * - Deletes drone's history from history store
    * - If drone was in a hive, releases worktree and applies cleanup policy
@@ -358,6 +376,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * @param droneId - Drone ID to retire
    * @param options - Retirement options
    * @param options.success - Whether drone completed successfully (affects cleanup policy)
+   * @throws {Error} If droneId format is invalid
    *
    * @example
    * ```typescript
@@ -367,6 +386,20 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * ```
    */
   retire(droneId: string, options?: { success?: boolean }): void {
+    // Validate droneId format
+    if (!droneId || droneId.trim().length === 0) {
+      throw new Error("Drone ID cannot be empty");
+    }
+
+    if (droneId.length > 200) {
+      throw new Error("Drone ID cannot exceed 200 characters");
+    }
+
+    if (!/^[a-zA-Z0-9_-]+$/.test(droneId)) {
+      throw new Error(
+        "Drone ID must contain only alphanumeric characters, underscores, and hyphens"
+      );
+    }
     const drone = this._drones.get(droneId);
     if (drone) {
       const hiveId = drone.hiveId;
@@ -380,9 +413,11 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
         repositoryName = worktree?.repositoryName;
       }
 
-      // Call drone.retire() - this will trigger the onRetire callback which:
-      // - Removes drone from _drones map
-      // - Deletes history from history store
+      // Call drone.retire() - this will:
+      // 1. Call drone.dispose() to clean up listeners and internal state
+      // 2. Trigger the onRetire callback which:
+      //    - Removes drone from _drones map
+      //    - Deletes history from history store
       drone.retire();
 
       // Handle worktree cleanup if drone was in a hive
@@ -555,11 +590,12 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    * @param hiveId - The hive ID to remove
    * @param options - Removal options
    * @param options.forceRemoveWorktrees - If true, removes all worktrees
+   * @returns true if hive was removed
    * @throws {HiveError} If hive not found or has active worktrees without force
    * @throws {AggregateError} If worktree removals fail
    */
-  async removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<void> {
-    await this._hiveManager.removeHive(hiveId, options);
+  async removeHive(hiveId: string, options?: { forceRemoveWorktrees?: boolean }): Promise<boolean> {
+    return this._hiveManager.removeHive(hiveId, options);
   }
 
   /**
@@ -1218,11 +1254,18 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
    *
    * Cleanup behavior:
    * - Sets disposed flag to prevent new operations
-   * - Removes all event listeners
+   * - Removes all event listeners from colony, hives, and drones
+   * - Calls dispose() on all active drones to clean up their resources
    * - Retires all active drones
    * - Clears all V2 hives and their listeners
    * - Clears all processing locks
    * - Does NOT remove worktrees or hives from filesystem
+   *
+   * Listener lifecycle:
+   * - All colony event listeners are removed
+   * - All drone event listeners are removed via drone.dispose()
+   * - All hive event listeners are removed
+   * - Event forwarding cleanup functions are called
    *
    * @example
    * ```typescript
@@ -1245,7 +1288,7 @@ export class AIColony extends createTypedEmitter<ColonyEvents>() {
     }
     this._eventCleanupFns = [];
 
-    // Clean up all drones
+    // Clean up all drones - retire() calls dispose() internally
     for (const drone of this._drones.values()) {
       drone.retire();
     }

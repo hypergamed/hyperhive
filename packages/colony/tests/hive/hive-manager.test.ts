@@ -182,11 +182,10 @@ describe("HiveManager", () => {
       );
     });
 
-    it("should be no-op if hive not found with silent option", async () => {
-      // removeHive silently returns if hive doesn't exist when silent is true
-      await expect(
-        hiveManager.removeHive("non-existent", { silent: true })
-      ).resolves.toBeUndefined();
+    it("should return false if hive not found with silent option", async () => {
+      // removeHive returns false if hive doesn't exist when silent is true
+      const result = await hiveManager.removeHive("non-existent", { silent: true });
+      expect(result).toBe(false);
     });
 
     it("should throw if hive has active worktrees without force", async () => {

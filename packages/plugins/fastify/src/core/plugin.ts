@@ -59,6 +59,13 @@ async function hyperhiveCorePluginImpl(
 ): Promise<void> {
   const decoratorName = options.decoratorName ?? DEFAULT_DECORATOR_NAME;
 
+  // Validate decorator name is a valid JavaScript identifier
+  if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/u.test(decoratorName)) {
+    throw new Error(
+      `Invalid decorator name: "${decoratorName}". Decorator name must be a valid JavaScript identifier (letters, numbers, underscore, dollar sign; cannot start with a number).`
+    );
+  }
+
   // Check for decorator collision
   if (fastify.hasDecorator(decoratorName)) {
     throw new Error(`Decorator "${decoratorName}" is already registered`);
@@ -67,15 +74,32 @@ async function hyperhiveCorePluginImpl(
   let colony: AIColony;
 
   if (hasColony(options)) {
-    // Use pre-built colony
+    // Use pre-built colony - validate it's a proper AIColony instance
+    if (!(options.colony instanceof AIColony)) {
+      throw new Error(
+        "Invalid colony instance provided. Expected an instance of AIColony from @hyperhive/colony."
+      );
+    }
     colony = options.colony;
   } else {
     // Build colony from configuration - extract colony-relevant options
     const { apiKey, defaults, agents, historyStore, worktreeManager, taskQueue } = options;
 
-    // Set API key in environment if provided
+    // SECURITY: We do NOT mutate process.env["ANTHROPIC_API_KEY"] here.
+    // The Claude Agent SDK reads from process.env automatically.
+    // If the user wants to set the API key, they should do so before starting
+    // the application (e.g., via .env file or environment variable).
+    // Mutating process.env at runtime can lead to:
+    // - Race conditions in multi-threaded environments
+    // - Difficulty in debugging environment state
+    // - Security concerns with API key exposure in error messages/logs
+    // - Unpredictable behavior if multiple colonies need different keys
     if (apiKey) {
-      process.env["ANTHROPIC_API_KEY"] = apiKey;
+      // Log a warning if apiKey is provided but won't be used
+      fastify.log.warn(
+        "apiKey option is deprecated and will be ignored. " +
+          "Set ANTHROPIC_API_KEY environment variable before starting the application instead."
+      );
     }
 
     colony = new AIColony({
@@ -88,6 +112,15 @@ async function hyperhiveCorePluginImpl(
   }
 
   fastify.decorate(decoratorName, colony);
+
+  // Register cleanup hook to dispose colony on server close
+  fastify.addHook("onClose", () => {
+    // Only dispose if the colony was created by the plugin
+    // (users who provide their own colony should manage its lifecycle)
+    if (!hasColony(options)) {
+      colony.dispose();
+    }
+  });
 
   // Satisfy require-await linting rule
   await Promise.resolve();

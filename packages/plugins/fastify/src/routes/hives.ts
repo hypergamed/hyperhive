@@ -88,8 +88,8 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
           type: "object",
           required: ["id", "repositories"],
           properties: {
-            id: { type: "string", minLength: 1 },
-            name: { type: "string" },
+            id: { type: "string", minLength: 1, maxLength: 100 },
+            name: { type: "string", maxLength: 200 },
             repositories: {
               type: "array",
               minItems: 1,
@@ -98,18 +98,18 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
                 type: "object",
                 required: ["name", "path"],
                 properties: {
-                  name: { type: "string", minLength: 1 },
-                  path: { type: "string", minLength: 1, pattern: "^/[^\0]+$" },
-                  defaultBranch: { type: "string" },
+                  name: { type: "string", minLength: 1, maxLength: 200 },
+                  path: { type: "string", minLength: 1, pattern: "^/[^\0]+$", maxLength: 1000 },
+                  defaultBranch: { type: "string", maxLength: 200 },
                 },
               },
             },
-            worktreeBaseDir: { type: "string", pattern: "^/[^\0]+$" },
+            worktreeBaseDir: { type: "string", pattern: "^/[^\0]+$", maxLength: 1000 },
             cleanupPolicy: {
               type: "string",
               enum: ["auto", "manual", "on-success", "on-error"],
             },
-            metadata: { type: "object", additionalProperties: true },
+            metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
           },
         },
       },
@@ -172,71 +172,113 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
   fastify.get<{
     Params: HiveIdParams;
     Reply: HiveInfoResponse | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const hive = colony.getHive(request.params.hiveId);
+  }>(
+    `${normalizedPrefix}/:hiveId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const hive = colony.getHive(request.params.hiveId);
 
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      const hiveInfo = colony.listHives().find((h) => h.id === hive.id);
+      if (!hiveInfo) {
+        return await reply.code(500).send({
+          error: "Hive exists but not found in list",
+          code: ErrorCodes.INTERNAL_ERROR,
+        });
+      }
+
+      return hiveInfo;
     }
-
-    const hiveInfo = colony.listHives().find((h) => h.id === hive.id);
-    if (!hiveInfo) {
-      return reply.code(500).send({
-        error: "Hive exists but not found in list",
-        code: ErrorCodes.INTERNAL_ERROR,
-      });
-    }
-
-    return hiveInfo;
-  });
+  );
 
   // DELETE /:hiveId - Remove a hive
   fastify.delete<{
     Params: HiveIdParams;
     Reply: { success: boolean } | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const context = createContext(request, reply);
-    const { hiveId } = request.params;
+  }>(
+    `${normalizedPrefix}/:hiveId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const context = createContext(request, reply);
+      const { hiveId } = request.params;
 
-    const hive = colony.getHive(hiveId);
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
-    }
+      const hive = colony.getHive(hiveId);
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
 
-    try {
-      await colony.removeHive(hiveId, { forceRemoveWorktrees: true });
-      await executeHook(hooks.onHiveRemoved, hiveId, context);
-      return { success: true };
-    } catch (error) {
-      return handleError(reply, error, "Failed to remove hive");
+      try {
+        await colony.removeHive(hiveId, { forceRemoveWorktrees: true });
+        await executeHook(hooks.onHiveRemoved, hiveId, context);
+        return { success: true };
+      } catch (error) {
+        return await handleError(reply, error, "Failed to remove hive");
+      }
     }
-  });
+  );
 
   // GET /:hiveId/worktrees - List worktrees for a hive
   fastify.get<{
     Params: HiveIdParams;
     Reply: WorktreeInfoResponse[] | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/worktrees`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const hive = colony.getHive(request.params.hiveId);
+  }>(
+    `${normalizedPrefix}/:hiveId/worktrees`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const hive = colony.getHive(request.params.hiveId);
 
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      return colony.listWorktrees(request.params.hiveId);
     }
-
-    return colony.listWorktrees(request.params.hiveId);
-  });
+  );
 
   // POST /:hiveId/worktrees - Create a worktree (without drone)
   fastify.post<{
@@ -247,14 +289,21 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
     `${normalizedPrefix}/:hiveId/worktrees`,
     {
       schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
         body: {
           type: "object",
           required: ["repositoryName"],
           properties: {
-            repositoryName: { type: "string", minLength: 1 },
-            branch: { type: "string" },
-            newBranch: { type: "string" },
-            suffix: { type: "string" },
+            repositoryName: { type: "string", minLength: 1, maxLength: 200 },
+            branch: { type: "string", maxLength: 200 },
+            newBranch: { type: "string", maxLength: 200 },
+            suffix: { type: "string", maxLength: 100 },
           },
         },
       },
@@ -299,73 +348,109 @@ function hiveRoutesPluginImpl(fastify: FastifyInstance, options: HiveRoutesPlugi
   fastify.get<{
     Params: WorktreeIdParams;
     Reply: WorktreeInfoResponse | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/worktrees/:worktreeId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const { hiveId, worktreeId } = request.params;
+  }>(
+    `${normalizedPrefix}/:hiveId/worktrees/:worktreeId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            worktreeId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId", "worktreeId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const { hiveId, worktreeId } = request.params;
 
-    const hive = colony.getHive(hiveId);
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      const hive = colony.getHive(hiveId);
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      const worktree = colony.getWorktree(worktreeId);
+      if (worktree?.hiveId !== hiveId) {
+        return reply.code(404).send({
+          error: "Worktree not found",
+          code: ErrorCodes.WORKTREE_NOT_FOUND,
+        });
+      }
+
+      return {
+        id: worktree.id,
+        hiveId: worktree.hiveId,
+        repositoryName: worktree.repositoryName,
+        path: worktree.path,
+        branch: worktree.branch,
+        status: worktree.status,
+        droneId: worktree.droneId,
+        createdAt: worktree.createdAt,
+      };
     }
-
-    const worktree = colony.getWorktree(worktreeId);
-    if (worktree?.hiveId !== hiveId) {
-      return reply.code(404).send({
-        error: "Worktree not found",
-        code: ErrorCodes.WORKTREE_NOT_FOUND,
-      });
-    }
-
-    return {
-      id: worktree.id,
-      hiveId: worktree.hiveId,
-      repositoryName: worktree.repositoryName,
-      path: worktree.path,
-      branch: worktree.branch,
-      status: worktree.status,
-      droneId: worktree.droneId,
-      createdAt: worktree.createdAt,
-    };
-  });
+  );
 
   // DELETE /:hiveId/worktrees/:worktreeId - Remove a worktree
   fastify.delete<{
     Params: WorktreeIdParams;
     Querystring: { force?: string };
     Reply: { success: boolean } | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/worktrees/:worktreeId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const context = createContext(request, reply);
-    const { hiveId, worktreeId } = request.params;
-    const force = request.query.force === "true";
+  }>(
+    `${normalizedPrefix}/:hiveId/worktrees/:worktreeId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            worktreeId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId", "worktreeId"],
+        },
+        querystring: {
+          type: "object",
+          properties: {
+            force: { type: "string", enum: ["true", "false"] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const context = createContext(request, reply);
+      const { hiveId, worktreeId } = request.params;
+      const force = request.query.force === "true";
 
-    const hive = colony.getHive(hiveId);
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
-    }
+      const hive = colony.getHive(hiveId);
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
 
-    const worktree = colony.getWorktree(worktreeId);
-    if (worktree?.hiveId !== hiveId) {
-      return reply.code(404).send({
-        error: "Worktree not found",
-        code: ErrorCodes.WORKTREE_NOT_FOUND,
-      });
-    }
+      const worktree = colony.getWorktree(worktreeId);
+      if (worktree?.hiveId !== hiveId) {
+        return reply.code(404).send({
+          error: "Worktree not found",
+          code: ErrorCodes.WORKTREE_NOT_FOUND,
+        });
+      }
 
-    try {
-      await colony.removeWorktree(worktreeId, { force });
-      await executeHook(hooks.onWorktreeRemoved, worktreeId, hiveId, context);
-      return { success: true };
-    } catch (error) {
-      return handleError(reply, error, "Failed to remove worktree");
+      try {
+        await colony.removeWorktree(worktreeId, { force });
+        await executeHook(hooks.onWorktreeRemoved, worktreeId, hiveId, context);
+        return { success: true };
+      } catch (error) {
+        return await handleError(reply, error, "Failed to remove worktree");
+      }
     }
-  });
+  );
 }
 
 /**

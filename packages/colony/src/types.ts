@@ -180,6 +180,12 @@ export interface ColonyDefaults {
    * If not provided, input requests will wait indefinitely.
    */
   inputTimeoutMs?: number;
+
+  /**
+   * Default maximum number of messages to keep in history.
+   * @default 1000
+   */
+  maxMessages?: number;
 }
 
 /**
@@ -324,6 +330,13 @@ export interface DroneConfig {
    * When hatched from a task queue, this contains the task prompt.
    */
   prompt?: string | undefined;
+
+  /**
+   * Maximum number of messages to keep in history.
+   * When exceeded, oldest messages will be removed.
+   * @default 1000
+   */
+  maxMessages?: number | undefined;
 }
 
 /**
@@ -349,6 +362,7 @@ export interface ResolvedDroneConfig {
   worktreeId: string | undefined;
   cellId: string | undefined;
   prompt: string | undefined;
+  maxMessages: number;
 }
 
 /**

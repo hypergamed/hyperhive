@@ -7,6 +7,8 @@ import type {
   QueuedTaskConfig,
   QueuedTaskStatus,
   TaskQueueEvents,
+  BackpressureStrategy,
+  QueueHealth,
 } from "./types";
 
 /**
@@ -18,8 +20,20 @@ function generateTaskId(): string {
 
 /**
  * Creates a queue key from hiveId and repositoryName.
+ * Validates that neither component contains colons to prevent key collisions.
+ *
+ * @param hiveId - The hive ID
+ * @param repositoryName - The repository name
+ * @returns A unique queue key
+ * @throws {Error} If hiveId or repositoryName contains colons
  */
 function createQueueKey(hiveId: string, repositoryName: string): string {
+  if (hiveId.includes(":")) {
+    throw new Error(`Hive ID cannot contain colons (got: "${hiveId}")`);
+  }
+  if (repositoryName.includes(":")) {
+    throw new Error(`Repository name cannot contain colons (got: "${repositoryName}")`);
+  }
   return `${hiveId}:${repositoryName}`;
 }
 
@@ -38,17 +52,82 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
   private readonly _tasksById = new Map<string, QueuedTask>();
   private readonly _maxSize: number | undefined;
   private readonly _defaultPriority: number;
+  private readonly _backpressureStrategy: BackpressureStrategy;
 
   constructor(options?: InMemoryTaskQueueOptions) {
     super();
     this._maxSize = options?.maxSize;
     this._defaultPriority = options?.defaultPriority ?? 0;
+    this._backpressureStrategy = options?.backpressureStrategy ?? "reject";
   }
 
   enqueue(config: QueuedTaskConfig): Promise<string> {
-    // Check queue size limit
+    // Validate config
+    if (!config.prompt || config.prompt.trim().length === 0) {
+      return Promise.reject(new Error("Task prompt cannot be empty"));
+    }
+
+    if (!config.hiveId || config.hiveId.trim().length === 0) {
+      return Promise.reject(new Error("Hive ID cannot be empty"));
+    }
+
+    if (!config.repositoryName || config.repositoryName.trim().length === 0) {
+      return Promise.reject(new Error("Repository name cannot be empty"));
+    }
+
+    // Validate priority range
+    const priority = config.priority ?? this._defaultPriority;
+    if (priority < -1000 || priority > 1000) {
+      return Promise.reject(
+        new Error(`Priority must be between -1000 and 1000 (got: ${String(priority)})`)
+      );
+    }
+
+    // Handle backpressure if queue is full
     if (this._maxSize !== undefined && this._tasksById.size >= this._maxSize) {
-      return Promise.reject(new Error(`Queue is full (max size: ${String(this._maxSize)})`));
+      if (this._backpressureStrategy === "reject") {
+        return Promise.reject(new Error(`Queue is full (max size: ${String(this._maxSize)})`));
+      } else {
+        // Backpressure strategy is "evict-lowest" - find and evict the lowest priority pending task
+        let lowestPriorityTask: QueuedTask | undefined;
+        let lowestPriority = Number.MAX_SAFE_INTEGER;
+
+        for (const task of this._tasksById.values()) {
+          if (task.status === "pending" && task.priority < lowestPriority) {
+            lowestPriority = task.priority;
+            lowestPriorityTask = task;
+          }
+        }
+
+        // If we found a lower priority task, evict it
+        if (lowestPriorityTask && lowestPriorityTask.priority < priority) {
+          const queueKey = createQueueKey(
+            lowestPriorityTask.hiveId,
+            lowestPriorityTask.repositoryName
+          );
+          const queue = this._queues.get(queueKey);
+
+          if (queue) {
+            const index = queue.findIndex((t) => t.id === lowestPriorityTask.id);
+            if (index !== -1) {
+              queue.splice(index, 1);
+              if (queue.length === 0) {
+                this._queues.delete(queueKey);
+              }
+            }
+          }
+
+          this._tasksById.delete(lowestPriorityTask.id);
+          this.emit("task:evicted", lowestPriorityTask);
+        } else {
+          // No lower priority task to evict, reject the new task
+          return Promise.reject(
+            new Error(
+              `Queue is full and no lower priority tasks to evict (max size: ${String(this._maxSize)})`
+            )
+          );
+        }
+      }
     }
 
     const taskId = generateTaskId();
@@ -59,13 +138,19 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
       worktreeConfig: config.worktreeConfig,
       droneConfig: config.droneConfig,
       prompt: config.prompt,
-      priority: config.priority ?? this._defaultPriority,
+      priority,
       status: "pending",
       createdAt: new Date(),
       ...(config.metadata !== undefined ? { metadata: config.metadata } : {}),
     };
 
-    const queueKey = createQueueKey(config.hiveId, config.repositoryName);
+    // Validate queue key components (validates hiveId and repositoryName don't contain colons)
+    let queueKey: string;
+    try {
+      queueKey = createQueueKey(config.hiveId, config.repositoryName);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
     let queue = this._queues.get(queueKey);
 
     if (!queue) {
@@ -132,9 +217,14 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
    * Atomically claims the next pending task by combining peek and markProcessing.
    * This prevents race conditions where multiple processors try to claim the same task.
    *
+   * Note: This method returns null (not undefined) when no task is available to distinguish
+   * it from methods that return undefined for "not found" cases. The null return explicitly
+   * indicates "no pending task available to claim" which is semantically different from
+   * "task not found by ID".
+   *
    * @param hiveId - The hive ID
    * @param repositoryName - The repository name
-   * @returns The claimed task if one was available, null otherwise
+   * @returns The claimed task if one was available, null if no pending tasks exist
    */
   claimNextTask(hiveId: string, repositoryName: string): Promise<QueuedTask | null> {
     const queueKey = createQueueKey(hiveId, repositoryName);
@@ -228,6 +318,40 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
       pendingCount,
       processingCount,
       totalCount: this._tasksById.size,
+    });
+  }
+
+  getHealth(hiveId: string, repositoryName: string): Promise<QueueHealth> {
+    const queueKey = createQueueKey(hiveId, repositoryName);
+    const queue = this._queues.get(queueKey);
+
+    if (!queue) {
+      return Promise.resolve({
+        totalSize: 0,
+        pendingCount: 0,
+        processingCount: 0,
+        completedCount: 0,
+        failedCount: 0,
+      });
+    }
+
+    let pendingCount = 0;
+    let processingCount = 0;
+
+    for (const task of queue) {
+      if (task.status === "pending") {
+        pendingCount++;
+      } else if (task.status === "processing") {
+        processingCount++;
+      }
+    }
+
+    return Promise.resolve({
+      totalSize: queue.length,
+      pendingCount,
+      processingCount,
+      completedCount: 0,
+      failedCount: 0,
     });
   }
 

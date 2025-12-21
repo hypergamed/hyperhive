@@ -64,11 +64,29 @@ export class PollingStateManager {
 
   /**
    * Create a new async operation for a drone.
+   *
+   * This operation is atomic - it checks if an operation already exists for this drone
+   * and returns null if it does, preventing race conditions.
+   *
+   * @returns The created operation, or null if an operation already exists for this drone
    */
-  createOperation(droneId: string): AsyncOperation {
+  createOperation(droneId: string): AsyncOperation | null {
+    // Check if operation already exists for this droneId (atomic check)
+    if (this.droneToOperation.has(droneId)) {
+      return null;
+    }
+
     // Enforce max operations limit
     if (this.operations.size >= this.config.maxOperations) {
       this.evictOldest();
+    }
+
+    // Warn when approaching memory limit
+    const utilizationPercent = (this.operations.size / this.config.maxOperations) * 100;
+    if (utilizationPercent >= 80) {
+      console.warn(
+        `[PollingStateManager] High memory utilization: ${String(this.operations.size)}/${String(this.config.maxOperations)} operations (${utilizationPercent.toFixed(1)}%). Consider scaling or increasing maxOperations.`
+      );
     }
 
     const operationId = `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
@@ -249,23 +267,43 @@ export class PollingStateManager {
   }
 
   /**
-   * Evict the oldest completed operation to make room for new ones.
+   * Evict the oldest operation to make room for new ones.
+   *
+   * Prefers evicting completed operations first, and only evicts in-progress
+   * operations as a last resort. Logs a warning when evicting in-progress operations.
    */
   private evictOldest(): void {
-    // Evict oldest completed operations first
-    let oldest: { id: string; time: number } | null = null;
+    // First, try to find the oldest completed operation
+    let oldestCompleted: { id: string; time: number } | null = null;
+    let oldestInProgress: { id: string; time: number; droneId: string } | null = null;
 
     for (const [id, op] of this.operations) {
       if (op.completedAt) {
+        // Track oldest completed operation
         const time = op.completedAt.getTime();
-        if (!oldest || time < oldest.time) {
-          oldest = { id, time };
+        if (!oldestCompleted || time < oldestCompleted.time) {
+          oldestCompleted = { id, time };
+        }
+      } else if (op.status === "running" || op.status === "awaiting_input") {
+        // Track oldest in-progress operation as fallback
+        const time = op.startedAt.getTime();
+        if (!oldestInProgress || time < oldestInProgress.time) {
+          oldestInProgress = { id, time, droneId: op.droneId };
         }
       }
     }
 
-    if (oldest) {
-      this.operations.delete(oldest.id);
+    // Prefer evicting completed operations
+    if (oldestCompleted) {
+      this.operations.delete(oldestCompleted.id);
+    } else if (oldestInProgress) {
+      // Only evict in-progress operations as last resort
+      console.warn(
+        `[PollingStateManager] Evicting in-progress operation ${oldestInProgress.id}. Memory limit reached with no completed operations to evict. Consider increasing maxOperations.`
+      );
+      // Remove from droneToOperation map before deleting operation
+      this.droneToOperation.delete(oldestInProgress.droneId);
+      this.operations.delete(oldestInProgress.id);
     }
   }
 }

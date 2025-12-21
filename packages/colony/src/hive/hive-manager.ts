@@ -15,6 +15,18 @@ import { createTypedEmitter } from "../types";
 
 /**
  * Manages hives and their worktrees.
+ *
+ * Thread-safety: This class is designed for use in JavaScript's single-threaded event loop.
+ * Key methods use atomic patterns to prevent race conditions from interleaved async operations:
+ * - tryAssignDroneToWorktree(): Atomically checks and assigns worktrees
+ * - releaseDroneFromWorktree(): Validates assignment before releasing
+ * - createWorktree(): Creates and registers worktrees atomically
+ *
+ * Concurrency expectations:
+ * - Multiple async operations can safely call methods concurrently
+ * - Assignment operations are atomic (check-and-set in single tick)
+ * - Release operations gracefully handle race conditions with warnings
+ * - Callers should use tryAssignDroneToWorktree() for lock-free assignment
  */
 export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
   private readonly _hives = new Map<string, Hive>();
@@ -102,20 +114,26 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
   /**
    * Removes a hive and optionally all its worktrees.
    *
+   * By default, throws an error if the hive doesn't exist. Use the silent option
+   * to return false instead when the hive is not found.
+   *
    * @param hiveId - The hive ID to remove
    * @param options - Removal options
    * @param options.forceRemoveWorktrees - If true, removes all worktrees in the hive
-   * @param options.silent - If true, silently returns if hive doesn't exist instead of throwing
-   * @throws {HiveError} If hive not found (unless silent), or if hive has active worktrees and forceRemoveWorktrees is false
+   * @param options.silent - If true, returns false instead of throwing when hive doesn't exist
+   * @returns true if hive was removed, false if hive not found and silent is true
+   * @throws {HiveError} If hive not found (unless silent is true), or if hive has active worktrees and forceRemoveWorktrees is false
    * @throws {AggregateError} If one or more worktree removals fail
    */
   async removeHive(
     hiveId: string,
     options?: { forceRemoveWorktrees?: boolean; silent?: boolean }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const hive = this._hives.get(hiveId);
     if (!hive) {
-      if (options?.silent) return;
+      if (options?.silent) {
+        return false;
+      }
       throw new HiveError(`Hive "${hiveId}" not found`, hiveId);
     }
 
@@ -149,6 +167,8 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
         `Failed to remove ${String(errors.length)} worktree${errors.length === 1 ? "" : "s"} from hive ${hiveId}`
       );
     }
+
+    return true;
   }
 
   /**
@@ -199,6 +219,51 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
   }
 
   /**
+   * Atomically tries to assign a drone to a worktree.
+   * This is the atomic version that prevents race conditions.
+   *
+   * Thread-safety: This method is atomic in JavaScript's single-threaded event loop
+   * because it performs all checks and state updates synchronously without any await points.
+   *
+   * @param worktreeId - The worktree ID
+   * @param droneId - The drone ID
+   * @returns true if assignment succeeded, false if worktree was already assigned
+   * @throws {WorktreeError} If worktree not found or drone already assigned to another worktree
+   */
+  tryAssignDroneToWorktree(worktreeId: string, droneId: string): boolean {
+    const worktree = this._worktrees.get(worktreeId);
+    if (!worktree) {
+      throw new WorktreeError(`Worktree "${worktreeId}" not found`, "", "");
+    }
+
+    // Atomic check: if worktree is already assigned, return false
+    if (worktree.droneId !== undefined) {
+      return false;
+    }
+
+    // Check if drone is already assigned to another worktree
+    const existingWorktreeId = this._worktreesByDrone.get(droneId);
+    if (existingWorktreeId) {
+      throw new WorktreeError(
+        `Drone "${droneId}" is already assigned to worktree "${existingWorktreeId}"`,
+        worktree.hiveId,
+        worktree.repositoryName
+      );
+    }
+
+    // Atomically update all state synchronously to prevent async gaps
+    const updatedWorktree: Worktree = {
+      ...worktree,
+      droneId,
+      status: "in-use",
+    };
+    this._worktrees.set(worktreeId, updatedWorktree);
+    this._worktreesByDrone.set(droneId, worktreeId);
+
+    return true;
+  }
+
+  /**
    * Assigns a drone to a worktree.
    * Enforces the one-drone-per-worktree constraint.
    *
@@ -220,31 +285,26 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
       );
     }
 
-    // Check if drone is already assigned to another worktree
-    const existingWorktreeId = this._worktreesByDrone.get(droneId);
-    if (existingWorktreeId) {
+    // Use the atomic version for the actual assignment
+    const assigned = this.tryAssignDroneToWorktree(worktreeId, droneId);
+    if (!assigned) {
+      // This should not happen since we already checked, but handle race condition
       throw new WorktreeError(
-        `Drone "${droneId}" is already assigned to worktree "${existingWorktreeId}"`,
+        `Worktree "${worktreeId}" is already in use`,
         worktree.hiveId,
         worktree.repositoryName
       );
     }
-
-    // Update worktree with drone assignment
-    const updatedWorktree: Worktree = {
-      ...worktree,
-      droneId,
-      status: "in-use",
-    };
-    this._worktrees.set(worktreeId, updatedWorktree);
-    this._worktreesByDrone.set(droneId, worktreeId);
   }
 
   /**
    * Releases a worktree from a drone.
    *
+   * This method handles race conditions by verifying the worktree is actually
+   * assigned to the provided drone before releasing. If the worktree is assigned
+   * to a different drone (race condition), it logs a warning but continues safely.
+   *
    * @param droneId - The drone ID
-   * @throws {WorktreeError} If worktree is not actually assigned to this drone
    */
   releaseDroneFromWorktree(droneId: string): void {
     const worktreeId = this._worktreesByDrone.get(droneId);
@@ -254,13 +314,18 @@ export class HiveManager extends createTypedEmitter<HiveManagerEvents>() {
     if (worktree) {
       // Verify worktree is actually assigned to this drone
       if (worktree.droneId !== droneId) {
-        throw new WorktreeError(
-          `Worktree ${worktreeId} is not assigned to drone ${droneId}`,
-          worktree.hiveId,
-          worktree.repositoryName
+        // This is a race condition - another operation already reassigned this worktree
+        // Log a warning but don't throw, as this is a benign race condition
+        const currentDroneId = worktree.droneId ?? "(none)";
+        console.warn(
+          `[HiveManager] Race condition detected: Worktree ${worktreeId} is assigned to drone ${currentDroneId}, not ${droneId}. Skipping release.`
         );
+        // Still clean up the drone mapping since this drone thinks it has a worktree
+        this._worktreesByDrone.delete(droneId);
+        return;
       }
 
+      // Atomically update worktree state
       const updatedWorktree: Worktree = {
         ...worktree,
         droneId: undefined,

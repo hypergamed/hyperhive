@@ -2,6 +2,7 @@ import { exec } from "child_process";
 import { promisify } from "util";
 import * as path from "path";
 import * as fs from "fs/promises";
+import { statSync } from "fs";
 import { glob } from "glob";
 import { BaseCell } from "./base-cell";
 import type { GitWorktreeCellConfig, HiveContext, CommandResult, ExecOptions } from "./types";
@@ -35,6 +36,52 @@ function validateBranchName(branchName: string, fieldName: string): void {
     throw new Error(
       `Invalid ${fieldName}: "${branchName}" contains dangerous shell metacharacters`
     );
+  }
+}
+
+/**
+ * Validate that a repository name doesn't contain dangerous characters.
+ *
+ * @param repositoryName - The repository name to validate
+ * @throws {Error} If the repository name contains dangerous characters
+ */
+function validateRepositoryName(repositoryName: string): void {
+  // Check for shell metacharacters that could enable command injection
+  const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+  if (dangerousChars.test(repositoryName)) {
+    throw new Error(
+      `Invalid repository name: "${repositoryName}" contains dangerous shell metacharacters`
+    );
+  }
+
+  // Check for path traversal sequences
+  if (
+    repositoryName.includes("..") ||
+    repositoryName.includes("/") ||
+    repositoryName.includes("\\")
+  ) {
+    throw new Error(
+      `Invalid repository name: "${repositoryName}" contains path traversal sequences`
+    );
+  }
+}
+
+/**
+ * Validate that a suffix doesn't contain dangerous characters.
+ *
+ * @param suffix - The suffix to validate
+ * @throws {Error} If the suffix contains dangerous characters
+ */
+function validateSuffix(suffix: string): void {
+  // Check for path traversal sequences
+  if (suffix.includes("..") || suffix.includes("/") || suffix.includes("\\")) {
+    throw new Error(`Invalid suffix: "${suffix}" contains path traversal sequences`);
+  }
+
+  // Check for shell metacharacters that could enable command injection
+  const dangerousChars = /[;|&$`()'"\\<>\n\r\t]/;
+  if (dangerousChars.test(suffix)) {
+    throw new Error(`Invalid suffix: "${suffix}" contains dangerous shell metacharacters`);
   }
 }
 
@@ -95,6 +142,9 @@ export class GitWorktreeCell extends BaseCell {
       throw new Error("Repository name is required");
     }
 
+    // Validate repository name to prevent command injection and path traversal
+    validateRepositoryName(config.repository);
+
     // Validate branch names to prevent command injection
     if (config.branch) {
       validateBranchName(config.branch, "branch");
@@ -106,7 +156,7 @@ export class GitWorktreeCell extends BaseCell {
       validateBranchName(config.baseBranch, "baseBranch");
     }
     if (config.suffix) {
-      validateBranchName(config.suffix, "suffix");
+      validateSuffix(config.suffix);
     }
 
     this.config = config;
@@ -150,6 +200,34 @@ export class GitWorktreeCell extends BaseCell {
         );
       }
 
+      // Validate repository path is absolute
+      if (!path.isAbsolute(this.repositoryPath)) {
+        throw new GitWorktreeCellError(
+          `Repository path "${this.repositoryPath}" must be absolute`,
+          this.id
+        );
+      }
+
+      // Validate repository path exists and is a directory
+      try {
+        const stats = statSync(this.repositoryPath);
+        if (!stats.isDirectory()) {
+          throw new GitWorktreeCellError(
+            `Repository path "${this.repositoryPath}" is not a directory`,
+            this.id
+          );
+        }
+      } catch (error) {
+        const err = error as { code?: string };
+        if (err.code === "ENOENT") {
+          throw new GitWorktreeCellError(
+            `Repository path "${this.repositoryPath}" does not exist`,
+            this.id
+          );
+        }
+        throw error;
+      }
+
       // Validate it's a git repository
       const isValidRepo = await this.isGitRepository(this.repositoryPath);
       if (!isValidRepo) {
@@ -182,6 +260,14 @@ export class GitWorktreeCell extends BaseCell {
 
       // Create worktree path
       const suffix = this.config.suffix ?? this.id;
+      // Additional validation of suffix at runtime (even though validated in constructor)
+      // to ensure no path traversal sequences were introduced
+      if (suffix.includes("..") || suffix.includes("/") || suffix.includes("\\")) {
+        throw new GitWorktreeCellError(
+          `Invalid suffix: contains path traversal sequences`,
+          this.id
+        );
+      }
       const worktreeBaseName = `${this.config.repository}-${suffix}`;
 
       // Use a standard location for worktrees (adjacent to repo)
@@ -216,16 +302,20 @@ export class GitWorktreeCell extends BaseCell {
       } catch (error) {
         // Cleanup worktree if it was created
         if (this.worktreePath) {
+          const worktreePathToClean = this.worktreePath;
+          let cleanupError: Error | undefined;
+
           try {
-            await execAsync(`git worktree remove --force ${escapeShellArg(this.worktreePath)}`, {
+            await execAsync(`git worktree remove --force ${escapeShellArg(worktreePathToClean)}`, {
               cwd: this.repositoryPath,
             });
-          } catch {
-            // Ignore cleanup errors - best effort
+          } catch (cleanupErr) {
+            // Track cleanup error but continue with other cleanup
+            cleanupError = cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr));
           }
 
           // Remove empty worktree base directory if possible
-          const worktreeBaseDir = path.dirname(this.worktreePath);
+          const worktreeBaseDir = path.dirname(worktreePathToClean);
           try {
             const remaining = await fs.readdir(worktreeBaseDir);
             if (remaining.length === 0) {
@@ -235,7 +325,30 @@ export class GitWorktreeCell extends BaseCell {
             // Ignore - best effort cleanup
           }
 
+          // Remove partial worktree directories if they exist
+          try {
+            const stats = await fs.stat(worktreePathToClean);
+            if (stats.isDirectory()) {
+              await fs.rm(worktreePathToClean, { recursive: true, force: true });
+            }
+          } catch {
+            // Ignore - best effort cleanup
+          }
+
           this.worktreePath = undefined;
+
+          // If cleanup failed, include that in the error
+          if (cleanupError) {
+            const originalError = error instanceof Error ? error : new Error(String(error));
+            const wrappedError = new GitWorktreeCellError(
+              `Failed to create worktree and cleanup also failed: ${originalError.message}`,
+              this.id,
+              command,
+              `Original: ${originalError.message}\nCleanup: ${cleanupError.message}`
+            );
+            this._lastError = wrappedError;
+            throw wrappedError;
+          }
         }
         throw error;
       }
@@ -243,16 +356,19 @@ export class GitWorktreeCell extends BaseCell {
       this.setStatus("error");
 
       if (error instanceof GitWorktreeCellError) {
+        this._lastError = error;
         throw error;
       }
 
       const err = error as { stderr?: string; code?: number; message?: string };
-      throw new GitWorktreeCellError(
+      const worktreeError = new GitWorktreeCellError(
         `Failed to create git worktree: ${err.stderr ?? err.message ?? String(error)}`,
         this.id,
         "git worktree add",
         err.stderr
       );
+      this._lastError = worktreeError;
+      throw worktreeError;
     }
   }
 
@@ -293,12 +409,14 @@ export class GitWorktreeCell extends BaseCell {
       this.setStatus("error");
 
       const err = error as { stderr?: string; code?: number; message?: string };
-      throw new GitWorktreeCellError(
+      const worktreeError = new GitWorktreeCellError(
         `Failed to remove git worktree: ${err.stderr ?? err.message ?? String(error)}`,
         this.id,
         "git worktree remove",
         err.stderr
       );
+      this._lastError = worktreeError;
+      throw worktreeError;
     }
   }
 
@@ -385,14 +503,28 @@ export class GitWorktreeCell extends BaseCell {
   async readFile(filePath: string): Promise<string> {
     this.ensureAttached();
 
-    const absolutePath = this.validatePath(filePath);
+    const absolutePath = this.validatePathWithSymlinkCheck(filePath);
 
     try {
+      // Verify it's a regular file (not a directory or device)
+      const fileStats = await fs.stat(absolutePath);
+      if (!fileStats.isFile()) {
+        throw new GitWorktreeCellError(
+          `Path is not a regular file: ${filePath} in repository ${this.config.repository}`,
+          this.id
+        );
+      }
+
       return await fs.readFile(absolutePath, "utf-8");
     } catch (error) {
+      // Re-throw GitWorktreeCellError as-is
+      if (error instanceof GitWorktreeCellError) {
+        throw error;
+      }
+
       const err = error as { code?: string; message?: string };
       throw new GitWorktreeCellError(
-        `Failed to read file "${filePath}": ${err.message ?? String(error)}`,
+        `Failed to read file "${filePath}" in repository ${this.config.repository}: ${err.message ?? String(error)}`,
         this.id
       );
     }
@@ -408,7 +540,7 @@ export class GitWorktreeCell extends BaseCell {
   async writeFile(filePath: string, content: string): Promise<void> {
     this.ensureAttached();
 
-    const absolutePath = this.validatePath(filePath);
+    const absolutePath = this.validatePathWithSymlinkCheck(filePath);
 
     try {
       // Ensure parent directory exists
@@ -417,7 +549,7 @@ export class GitWorktreeCell extends BaseCell {
     } catch (error) {
       const err = error as { code?: string; message?: string };
       throw new GitWorktreeCellError(
-        `Failed to write file "${filePath}": ${err.message ?? String(error)}`,
+        `Failed to write file "${filePath}" in repository ${this.config.repository}: ${err.message ?? String(error)}`,
         this.id
       );
     }
@@ -435,6 +567,10 @@ export class GitWorktreeCell extends BaseCell {
 
     const workingDir = this.getWorkingDirectory();
 
+    // Validate the working directory doesn't escape via symlink
+    // This protects against attacks where the worktree path itself is a symlink
+    this.validatePathWithSymlinkCheck(".");
+
     try {
       const files = await glob(pattern, {
         cwd: workingDir,
@@ -446,7 +582,7 @@ export class GitWorktreeCell extends BaseCell {
     } catch (error) {
       const err = error as { message?: string };
       throw new GitWorktreeCellError(
-        `Failed to list files with pattern "${pattern}": ${err.message ?? String(error)}`,
+        `Failed to list files with pattern "${pattern}" in repository ${this.config.repository}: ${err.message ?? String(error)}`,
         this.id
       );
     }

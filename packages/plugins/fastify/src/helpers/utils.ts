@@ -19,12 +19,36 @@ export function getColony(
   fastify: FastifyInstance,
   decoratorName: string = DEFAULT_DECORATOR_NAME
 ): AIColony {
-  const colony = (fastify as unknown as Record<string, AIColony | undefined>)[decoratorName];
-  if (!colony) {
+  // Check if the decorator exists
+  if (!fastify.hasDecorator(decoratorName)) {
     throw new Error(
-      `Colony not found on Fastify instance. Make sure hyperhiveCorePlugin is registered before route plugins.`
+      `Colony decorator "${decoratorName}" not found on Fastify instance. ` +
+        `Make sure hyperhiveCorePlugin is registered before route plugins with the same decorator name.`
     );
   }
+
+  const colony = (fastify as unknown as Record<string, AIColony | undefined>)[decoratorName];
+
+  // Validate the decorator value is actually an AIColony instance
+  if (!colony) {
+    throw new Error(
+      `Colony decorator "${decoratorName}" exists but has no value. ` +
+        `This may indicate a plugin initialization issue.`
+    );
+  }
+
+  // Check if it's a valid AIColony-like object by checking for key methods
+  if (
+    typeof colony !== "object" ||
+    typeof (colony as { hatch?: unknown }).hatch !== "function" ||
+    typeof (colony as { listDrones?: unknown }).listDrones !== "function"
+  ) {
+    throw new Error(
+      `Decorator "${decoratorName}" is not a valid AIColony instance. ` +
+        `Expected an object with hatch() and listDrones() methods.`
+    );
+  }
+
   return colony;
 }
 
@@ -46,6 +70,9 @@ export function createContext(request: FastifyRequest, reply?: FastifyReply): Ho
  * Helper for async hook execution with error handling.
  * Safely executes a hook function if it exists.
  *
+ * Hook errors are logged but do not crash the request handler.
+ * This ensures that hook failures don't break the core functionality.
+ *
  * @param hookFn - Optional hook function to execute
  * @param args - Arguments to pass to the hook
  */
@@ -53,8 +80,43 @@ export async function executeHook<T extends unknown[]>(
   hookFn: ((...args: T) => void | Promise<void>) | undefined,
   ...args: T
 ): Promise<void> {
-  if (hookFn) {
+  if (!hookFn) {
+    return;
+  }
+
+  try {
     await hookFn(...args);
+  } catch (error) {
+    // Try to get a logger from the arguments (request object usually has one)
+    let logger: { error: (msg: string) => void } | undefined;
+    for (const arg of args) {
+      if (arg && typeof arg === "object" && "log" in arg) {
+        const potentialLogger = (arg as { log?: unknown }).log;
+        if (
+          potentialLogger &&
+          typeof potentialLogger === "object" &&
+          "error" in potentialLogger &&
+          typeof (potentialLogger as { error?: unknown }).error === "function"
+        ) {
+          logger = potentialLogger as { error: (msg: string) => void };
+          break;
+        }
+      }
+    }
+
+    const errorMessage =
+      error instanceof Error
+        ? `Hook execution failed: ${error.message}`
+        : `Hook execution failed: ${String(error)}`;
+
+    // Log the error using the request logger if available, otherwise console.error
+    if (logger) {
+      logger.error(errorMessage);
+    } else {
+      console.error(errorMessage);
+    }
+
+    // Do not re-throw - hooks should not crash request handlers
   }
 }
 

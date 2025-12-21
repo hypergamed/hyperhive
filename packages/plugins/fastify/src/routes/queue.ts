@@ -9,7 +9,7 @@ import type {
   ListTasksQuery,
   ErrorResponse,
 } from "../types.js";
-import type { QueuedTask } from "@hyperhive/colony";
+import type { QueuedTask, QueueHealth } from "@hyperhive/colony";
 import { getColony, createContext, executeHook, normalizePrefix } from "../helpers/index.js";
 import { ErrorCodes, handleError } from "../errors.js";
 
@@ -123,6 +123,25 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
     return colony.taskQueue.getQueueInfo();
   });
 
+  // GET /:hiveId/:repositoryName/health - Get health metrics for a specific queue
+  // NOTE: Must be registered before /:taskId to avoid conflicts
+  fastify.get<{
+    Params: { hiveId: string; repositoryName: string };
+    Reply: QueueHealth | ErrorResponse;
+  }>(`${normalizedPrefix}/:hiveId/:repositoryName/health`, async (request, reply) => {
+    const colony = getColony(fastify, decoratorName);
+
+    if (!colony.taskQueue) {
+      return reply.code(404).send({
+        error: "Task queue is not enabled",
+        code: ErrorCodes.QUEUE_DISABLED,
+      });
+    }
+
+    const { hiveId, repositoryName } = request.params;
+    return colony.taskQueue.getHealth(hiveId, repositoryName);
+  });
+
   // POST / - Enqueue a task
   fastify.post<{
     Body: EnqueueTaskBody;
@@ -161,7 +180,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
               },
             },
             prompt: { type: "string", minLength: 1, maxLength: 100000 },
-            priority: { type: "number", minimum: 0, maximum: 100 },
+            priority: { type: "number", minimum: -1000, maximum: 1000 },
             metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
           },
         },

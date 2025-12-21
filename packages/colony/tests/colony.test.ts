@@ -186,6 +186,43 @@ describe("AIColony", () => {
     expect(colony.listDrones()).toHaveLength(0);
   });
 
+  it("should validate droneId in retire() - reject empty", () => {
+    const colony = new AIColony();
+    expect(() => {
+      colony.retire("");
+    }).toThrow("Drone ID cannot be empty");
+  });
+
+  it("should validate droneId in retire() - reject whitespace", () => {
+    const colony = new AIColony();
+    expect(() => {
+      colony.retire("   ");
+    }).toThrow("Drone ID cannot be empty");
+  });
+
+  it("should validate droneId in retire() - reject too long", () => {
+    const colony = new AIColony();
+    const longId = "a".repeat(201);
+    expect(() => {
+      colony.retire(longId);
+    }).toThrow("Drone ID cannot exceed 200 characters");
+  });
+
+  it("should validate droneId in retire() - reject invalid characters", () => {
+    const colony = new AIColony();
+    expect(() => {
+      colony.retire("drone@123");
+    }).toThrow("Drone ID must contain only alphanumeric characters, underscores, and hyphens");
+  });
+
+  it("should accept valid droneId in retire() - alphanumeric with dashes", () => {
+    const colony = new AIColony();
+    // Should not throw even if drone doesn't exist (silently returns)
+    expect(() => {
+      colony.retire("drone-123-abc");
+    }).not.toThrow();
+  });
+
   it("should emit drone:hatched event", async () => {
     const colony = new AIColony();
     let hatchedDrone: Drone | undefined;

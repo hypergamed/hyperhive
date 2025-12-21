@@ -154,6 +154,14 @@ export type {
    * @deprecated Part of v1 architecture. Queue types are being restructured for v2.
    */
   TaskQueueEvents,
+  /**
+   * @deprecated Part of v1 architecture. Queue types are being restructured for v2.
+   */
+  BackpressureStrategy,
+  /**
+   * @deprecated Part of v1 architecture. Queue types are being restructured for v2.
+   */
+  QueueHealth,
   // v2 types
   QueuedTaskV2,
   QueuedTaskConfigV2,
@@ -166,6 +174,8 @@ export {
   getSdkQuery,
   createMockSdkQuery,
   createDefaultSdkQuery,
+  isExecError,
+  classifySdkError,
 } from "./sdk-adapters/claude-agent-sdk-adapter";
 
 export type {
@@ -173,6 +183,7 @@ export type {
   SdkQueryOptions,
   SdkMessage,
   OnToolInputCallback,
+  SdkErrorType,
 } from "./sdk-adapters/types";
 
 // Errors

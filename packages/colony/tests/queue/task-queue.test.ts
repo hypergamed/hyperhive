@@ -866,6 +866,72 @@ describe("InMemoryTaskQueue", () => {
     });
   });
 
+  describe("validation", () => {
+    it("should reject empty prompt", async () => {
+      await expect(queue.enqueue(createTaskConfig({ prompt: "" }))).rejects.toThrow(
+        "Task prompt cannot be empty"
+      );
+    });
+
+    it("should reject whitespace-only prompt", async () => {
+      await expect(queue.enqueue(createTaskConfig({ prompt: "   " }))).rejects.toThrow(
+        "Task prompt cannot be empty"
+      );
+    });
+
+    it("should reject empty hiveId", async () => {
+      await expect(queue.enqueue(createTaskConfig({ hiveId: "" }))).rejects.toThrow(
+        "Hive ID cannot be empty"
+      );
+    });
+
+    it("should reject empty repositoryName", async () => {
+      await expect(queue.enqueue(createTaskConfig({ repositoryName: "" }))).rejects.toThrow(
+        "Repository name cannot be empty"
+      );
+    });
+
+    it("should reject priority below -1000", async () => {
+      await expect(queue.enqueue(createTaskConfig({ priority: -1001 }))).rejects.toThrow(
+        "Priority must be between -1000 and 1000"
+      );
+    });
+
+    it("should reject priority above 1000", async () => {
+      await expect(queue.enqueue(createTaskConfig({ priority: 1001 }))).rejects.toThrow(
+        "Priority must be between -1000 and 1000"
+      );
+    });
+
+    it("should accept priority at -1000 boundary", async () => {
+      const taskId = await queue.enqueue(createTaskConfig({ priority: -1000 }));
+      expect(taskId).toBeDefined();
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.priority).toBe(-1000);
+    });
+
+    it("should accept priority at 1000 boundary", async () => {
+      const taskId = await queue.enqueue(createTaskConfig({ priority: 1000 }));
+      expect(taskId).toBeDefined();
+
+      const tasks = await queue.getQueuedTasks();
+      expect(tasks[0]?.priority).toBe(1000);
+    });
+
+    it("should reject hiveId containing colons", async () => {
+      await expect(queue.enqueue(createTaskConfig({ hiveId: "hive:with:colons" }))).rejects.toThrow(
+        /Hive ID cannot contain colons/
+      );
+    });
+
+    it("should reject repositoryName containing colons", async () => {
+      await expect(
+        queue.enqueue(createTaskConfig({ repositoryName: "repo:with:colons" }))
+      ).rejects.toThrow(/Repository name cannot contain colons/);
+    });
+  });
+
   describe("edge cases", () => {
     it("should handle dequeue from empty queue for specific hive/repo", async () => {
       const task = await queue.dequeue("non-existent-hive", "non-existent-repo");

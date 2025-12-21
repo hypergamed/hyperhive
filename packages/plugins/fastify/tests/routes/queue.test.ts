@@ -306,7 +306,7 @@ describe("queueRoutesPlugin", () => {
             repositoryName: "test-repo",
           },
           prompt: "Test prompt",
-          priority: 101, // exceeds maximum of 100
+          priority: 1001, // exceeds maximum of 1000
         },
       });
 
@@ -324,7 +324,7 @@ describe("queueRoutesPlugin", () => {
             repositoryName: "test-repo",
           },
           prompt: "Test prompt",
-          priority: -1, // negative value
+          priority: -1001, // below minimum of -1000
         },
       });
 

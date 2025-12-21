@@ -181,45 +181,73 @@ function hiveV2RoutesPluginImpl(
   fastify.get<{
     Params: HiveV2IdParams;
     Reply: HiveV2InfoResponse | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const hive = colony.getHiveV2(request.params.hiveId);
+  }>(
+    `${normalizedPrefix}/:hiveId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const hive = colony.getHiveV2(request.params.hiveId);
 
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      return hive.getInfo();
     }
-
-    return hive.getInfo();
-  });
+  );
 
   // DELETE /v2/hives/:hiveId - Remove a hive
   fastify.delete<{
     Params: HiveV2IdParams;
     Reply: { success: boolean } | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const context = createContext(request, reply);
-    const { hiveId } = request.params;
+  }>(
+    `${normalizedPrefix}/:hiveId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const context = createContext(request, reply);
+      const { hiveId } = request.params;
 
-    const hive = colony.getHiveV2(hiveId);
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
-    }
+      const hive = colony.getHiveV2(hiveId);
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
 
-    try {
-      await colony.removeHiveV2(hiveId);
-      await executeHook(hooks.onHiveRemoved, hiveId, context);
-      return { success: true };
-    } catch (error) {
-      return handleError(reply, error, "Failed to remove hive");
+      try {
+        await colony.removeHiveV2(hiveId);
+        await executeHook(hooks.onHiveRemoved, hiveId, context);
+        return { success: true };
+      } catch (error) {
+        return await handleError(reply, error, "Failed to remove hive");
+      }
     }
-  });
+  );
 
   // ===========================================================================
   // Cell Routes
@@ -234,6 +262,13 @@ function hiveV2RoutesPluginImpl(
     `${normalizedPrefix}/:hiveId/cells`,
     {
       schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
         body: {
           type: "object",
           required: ["type"],
@@ -274,78 +309,122 @@ function hiveV2RoutesPluginImpl(
   fastify.get<{
     Params: HiveV2IdParams;
     Reply: CellInfoResponse[] | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/cells`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const hive = colony.getHiveV2(request.params.hiveId);
+  }>(
+    `${normalizedPrefix}/:hiveId/cells`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const hive = colony.getHiveV2(request.params.hiveId);
 
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      return hive.listCells();
     }
-
-    return hive.listCells();
-  });
+  );
 
   // GET /v2/hives/:hiveId/cells/:cellId - Get cell info
   fastify.get<{
     Params: CellIdParams;
     Reply: CellInfoResponse | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/cells/:cellId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const { hiveId, cellId } = request.params;
+  }>(
+    `${normalizedPrefix}/:hiveId/cells/:cellId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            cellId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId", "cellId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const { hiveId, cellId } = request.params;
 
-    const hive = colony.getHiveV2(hiveId);
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      const hive = colony.getHiveV2(hiveId);
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      const cell = hive.getCell(cellId);
+      if (!cell) {
+        return reply.code(404).send({
+          error: "Cell not found",
+          code: ErrorCodes.CELL_NOT_FOUND,
+        });
+      }
+
+      return cell.getInfo();
     }
-
-    const cell = hive.getCell(cellId);
-    if (!cell) {
-      return reply.code(404).send({
-        error: "Cell not found",
-        code: ErrorCodes.CELL_NOT_FOUND,
-      });
-    }
-
-    return cell.getInfo();
-  });
+  );
 
   // DELETE /v2/hives/:hiveId/cells/:cellId - Remove a cell
   fastify.delete<{
     Params: CellIdParams;
     Reply: { success: boolean } | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/cells/:cellId`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const { hiveId, cellId } = request.params;
+  }>(
+    `${normalizedPrefix}/:hiveId/cells/:cellId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            cellId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId", "cellId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const { hiveId, cellId } = request.params;
 
-    const hive = colony.getHiveV2(hiveId);
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
-    }
+      const hive = colony.getHiveV2(hiveId);
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
 
-    const cell = hive.getCell(cellId);
-    if (!cell) {
-      return reply.code(404).send({
-        error: "Cell not found",
-        code: ErrorCodes.CELL_NOT_FOUND,
-      });
-    }
+      const cell = hive.getCell(cellId);
+      if (!cell) {
+        return reply.code(404).send({
+          error: "Cell not found",
+          code: ErrorCodes.CELL_NOT_FOUND,
+        });
+      }
 
-    try {
-      await hive.removeCell(cellId);
-      return { success: true };
-    } catch (error) {
-      return handleError(reply, error, "Failed to remove cell");
+      try {
+        await hive.removeCell(cellId);
+        return { success: true };
+      } catch (error) {
+        return await handleError(reply, error, "Failed to remove cell");
+      }
     }
-  });
+  );
 
   // ===========================================================================
   // Drone V2 Routes
@@ -360,6 +439,13 @@ function hiveV2RoutesPluginImpl(
     `${normalizedPrefix}/:hiveId/drones`,
     {
       schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
         body: {
           type: "object",
           required: ["cellId"],
@@ -422,19 +508,33 @@ function hiveV2RoutesPluginImpl(
   fastify.get<{
     Params: HiveV2IdParams;
     Reply: DroneInfoResponse[] | ErrorResponse;
-  }>(`${normalizedPrefix}/:hiveId/drones`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const hive = colony.getHiveV2(request.params.hiveId);
+  }>(
+    `${normalizedPrefix}/:hiveId/drones`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const hive = colony.getHiveV2(request.params.hiveId);
 
-    if (!hive) {
-      return reply.code(404).send({
-        error: "Hive not found",
-        code: ErrorCodes.HIVE_NOT_FOUND,
-      });
+      if (!hive) {
+        return reply.code(404).send({
+          error: "Hive not found",
+          code: ErrorCodes.HIVE_NOT_FOUND,
+        });
+      }
+
+      return hive.listDrones();
     }
-
-    return hive.listDrones();
-  });
+  );
 
   // POST /v2/hives/:hiveId/drones/:droneId/retire - Retire a drone
   fastify.post<{
@@ -445,6 +545,14 @@ function hiveV2RoutesPluginImpl(
     `${normalizedPrefix}/:hiveId/drones/:droneId/retire`,
     {
       schema: {
+        params: {
+          type: "object",
+          properties: {
+            hiveId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            droneId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["hiveId", "droneId"],
+        },
         body: {
           type: "object",
           properties: {
@@ -480,7 +588,7 @@ function hiveV2RoutesPluginImpl(
         await executeHook(hooks.onDroneRetired, droneId, context);
         return { success: true };
       } catch (error) {
-        return handleError(reply, error, "Failed to retire drone");
+        return await handleError(reply, error, "Failed to retire drone");
       }
     }
   );

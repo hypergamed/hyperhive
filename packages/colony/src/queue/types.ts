@@ -9,6 +9,13 @@ import type { CellConfig } from "../cell/types";
 export type TaskPriority = number;
 
 /**
+ * Strategy for handling backpressure when queue is full.
+ * - 'reject': Reject new tasks when queue is at max size (default)
+ * - 'evict-lowest': Evict the lowest priority pending task to make room
+ */
+export type BackpressureStrategy = "reject" | "evict-lowest";
+
+/**
  * Status of a queued task.
  */
 export type QueuedTaskStatus = "pending" | "processing" | "completed" | "cancelled" | "failed";
@@ -125,6 +132,14 @@ export interface TaskQueueConfig {
    * @default 0
    */
   defaultPriority?: TaskPriority;
+
+  /**
+   * Strategy for handling backpressure when queue reaches maxSize.
+   * - 'reject': Reject new tasks (default)
+   * - 'evict-lowest': Evict the lowest priority pending task
+   * @default 'reject'
+   */
+  backpressureStrategy?: BackpressureStrategy;
 }
 
 /**
@@ -145,6 +160,36 @@ export interface TaskQueueInfo {
    * Total number of tasks in the queue.
    */
   totalCount: number;
+}
+
+/**
+ * Health metrics for a specific hive/repository queue.
+ */
+export interface QueueHealth {
+  /**
+   * Total number of tasks in the queue for this hive/repository.
+   */
+  totalSize: number;
+
+  /**
+   * Number of tasks waiting to be processed.
+   */
+  pendingCount: number;
+
+  /**
+   * Number of tasks currently being processed.
+   */
+  processingCount: number;
+
+  /**
+   * Number of completed tasks (if tracked).
+   */
+  completedCount: number;
+
+  /**
+   * Number of failed tasks (if tracked).
+   */
+  failedCount: number;
 }
 
 /**
@@ -210,6 +255,15 @@ export interface TaskQueue {
    * @returns Queue info
    */
   getQueueInfo(): Promise<TaskQueueInfo>;
+
+  /**
+   * Gets health metrics for a specific hive/repository queue.
+   *
+   * @param hiveId - The hive ID
+   * @param repositoryName - The repository name
+   * @returns Health metrics for the specified queue
+   */
+  getHealth(hiveId: string, repositoryName: string): Promise<QueueHealth>;
 
   /**
    * Clears all tasks, optionally filtered by hive.
@@ -280,6 +334,7 @@ export interface TaskQueueEvents {
   "task:completed": [taskId: string];
   "task:failed": [taskId: string, error: Error];
   "task:cancelled": [taskId: string];
+  "task:evicted": [task: QueuedTask];
   [key: string]: unknown[];
 }
 

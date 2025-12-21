@@ -129,6 +129,7 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       worktreeId: config.worktreeId,
       cellId: config.cellId,
       prompt: config.prompt,
+      maxMessages: config.maxMessages ?? defaults?.maxMessages ?? 1000,
     };
   }
 
@@ -409,6 +410,15 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       throw new Error(`Cannot buzz while Drone is ${this._status}`);
     }
 
+    // Validate prompt
+    if (!prompt || prompt.trim().length === 0) {
+      throw new Error("Prompt cannot be empty");
+    }
+
+    if (prompt.length > 1000000) {
+      throw new Error("Prompt cannot exceed 1,000,000 characters");
+    }
+
     // Store AbortController reference locally to prevent race with interrupt()
     const abortController = new AbortController();
     this._abortController = abortController;
@@ -488,6 +498,13 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
           timestamp: new Date(),
         };
         this._messages.push(finalMessage);
+
+        // Enforce message history bounds
+        if (this._messages.length > this._config.maxMessages) {
+          const excess = this._messages.length - this._config.maxMessages;
+          this._messages.splice(0, excess);
+        }
+
         this.emit("message", finalMessage);
 
         // Record assistant message to history
@@ -576,6 +593,13 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
           timestamp: new Date(),
         };
         this._messages.push(previousMessage);
+
+        // Enforce message history bounds
+        if (this._messages.length > this._config.maxMessages) {
+          const excess = this._messages.length - this._config.maxMessages;
+          this._messages.splice(0, excess);
+        }
+
         this.emit("message", previousMessage);
 
         // Record assistant message to history
@@ -869,12 +893,91 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     try {
       this.emit("retired");
     } finally {
-      // Clean up all resources - guaranteed to run even if emit() throws
-      this.removeAllListeners();
-      this._currentToolStartTime.clear();
-      this._currentToolInputs.clear();
-      this._currentToolNames.clear();
+      // Call dispose to clean up all remaining resources
+      this.dispose();
     }
+  }
+
+  /**
+   * Disposes of this Drone and cleans up all resources.
+   *
+   * This method performs cleanup of internal state and event listeners.
+   * It should be called when the drone is no longer needed to prevent memory leaks.
+   *
+   * Cleanup operations:
+   * - Removes all event listeners
+   * - Clears abort controller
+   * - Clears internal maps (tool tracking, input handling)
+   * - Sets status to "retired" if not already
+   *
+   * This operation is idempotent - calling multiple times is safe.
+   * After disposal, the drone should not be used.
+   *
+   * Note: This method is automatically called by retire(). You typically don't
+   * need to call it directly unless you're manually managing drone lifecycle.
+   *
+   * @example
+   * ```typescript
+   * const drone = await colony.hatch({ cwd: '/project' });
+   * await drone.buzz('Task');
+   *
+   * // Manual cleanup
+   * drone.dispose();
+   * ```
+   */
+  dispose(): void {
+    // Remove all event listeners to prevent memory leaks
+    this.removeAllListeners();
+
+    // Clear abort controller reference
+    this._abortController = undefined;
+
+    // Clear all internal tracking maps
+    this._currentToolStartTime.clear();
+    this._currentToolInputs.clear();
+    this._currentToolNames.clear();
+
+    // Clean up input handling state
+    this.cleanupInputHandling();
+
+    // Ensure status is retired
+    if (this._status !== "retired") {
+      this._status = "retired";
+    }
+  }
+
+  /**
+   * Gets the count of listeners for each event type.
+   * Useful for debugging listener leaks.
+   *
+   * @returns Object mapping event names to listener counts
+   *
+   * @example
+   * ```typescript
+   * const counts = drone.getListenerCounts();
+   * console.log(counts);
+   * // { message: 2, 'message:partial': 1, complete: 1, error: 1 }
+   * ```
+   */
+  getListenerCounts(): Record<string, number> {
+    const events = [
+      "message",
+      "message:partial",
+      "tool:start",
+      "tool:end",
+      "tool:input",
+      "status",
+      "complete",
+      "error",
+      "retired",
+    ] as const;
+
+    const counts: Record<string, number> = {};
+    for (const event of events) {
+      counts[event] = this.listenerCount(event);
+    }
+
+    return counts;
   }
 
   /**

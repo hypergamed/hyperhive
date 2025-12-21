@@ -166,6 +166,19 @@ export interface HiveTaskConfig {
  *
  * Architecture: Colony → Hive → Cell → Drone
  *
+ * Thread-safety & Concurrency:
+ * This class is designed for JavaScript's single-threaded event loop. Key operations
+ * use atomic patterns to prevent race conditions:
+ * - spawnDrone(): Uses cell.tryOccupy() for atomic cell occupation
+ * - retireDrone(): Verifies cell ownership before releasing
+ * - Cell operations are atomic at the cell level via BaseCell.tryOccupy()
+ *
+ * Concurrency expectations:
+ * - Multiple async operations can safely spawn/retire drones concurrently
+ * - Cell occupation is atomic (check-and-set in single tick)
+ * - Failed operations include race condition detection and better error messages
+ * - All state updates complete synchronously before yielding to event loop
+ *
  * @example
  * ```typescript
  * const hive = new Hive({
@@ -278,6 +291,57 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
 
     if (config.repositories.length === 0) {
       throw new Error("Hive must have at least one repository");
+    }
+
+    // Validate hive name
+    if (!config.name || config.name.trim().length === 0) {
+      throw new Error("Hive name cannot be empty");
+    }
+
+    if (config.name.length > 200) {
+      throw new Error("Hive name cannot exceed 200 characters");
+    }
+
+    if (!/^[a-zA-Z0-9_\s-]+$/.test(config.name)) {
+      throw new Error(
+        "Hive name must contain only alphanumeric characters, spaces, underscores, and hyphens"
+      );
+    }
+
+    // Validate repositories
+    for (const repo of config.repositories) {
+      if (!repo.name || repo.name.trim().length === 0) {
+        throw new Error("Repository name cannot be empty");
+      }
+
+      if (!/^[a-zA-Z0-9_-]+$/.test(repo.name)) {
+        throw new Error(
+          `Repository name "${repo.name}" must contain only alphanumeric characters, underscores, and hyphens`
+        );
+      }
+
+      // Each repository must have either path or url
+      if (!repo.path && !repo.url) {
+        throw new Error(`Repository "${repo.name}" must have either a path or url configured`);
+      }
+
+      // Validate path is absolute if provided
+      if (repo.path && !path.isAbsolute(repo.path)) {
+        throw new Error(`Repository "${repo.name}" path must be absolute (got: ${repo.path})`);
+      }
+
+      // Validate url looks like a URL if provided
+      if (repo.url) {
+        const isValidUrl =
+          repo.url.startsWith("http://") ||
+          repo.url.startsWith("https://") ||
+          repo.url.startsWith("git@");
+        if (!isValidUrl) {
+          throw new Error(
+            `Repository "${repo.name}" url must start with http://, https://, or git@ (got: ${repo.url})`
+          );
+        }
+      }
     }
 
     this.id = `hive_${crypto.randomUUID()}`;
@@ -461,6 +525,13 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
       // Atomically mark cell as occupied BEFORE accessing cell properties
       // This ensures no other operation can access the cell between occupation check and state change
       if (!cell.tryOccupy(droneId)) {
+        // Re-verify cell still exists for better error message (handles concurrent cell removal)
+        if (!this._cells.has(config.cellId)) {
+          throw new HiveError(
+            `Cannot spawn drone: cell ${config.cellId} was removed during spawn attempt`,
+            this.id
+          );
+        }
         throw new HiveError(
           `Cannot spawn drone: cell ${config.cellId} is not idle (status: ${cell.status})`,
           this.id
@@ -575,9 +646,15 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
    * This method will:
    * 1. Get the drone by ID
    * 2. Get the cell the drone is using
-   * 3. Call cell.release() to release the cell
-   * 4. Apply the cleanup policy (potentially remove the cell)
-   * 5. Remove the drone and emit a "drone:retired" event
+   * 3. Call drone.retire() to clean up drone resources (calls dispose() internally)
+   * 4. Call cell.release() to release the cell
+   * 5. Apply the cleanup policy (potentially remove the cell)
+   * 6. Remove the drone from hive tracking and emit a "drone:retired" event
+   *
+   * Cleanup operations:
+   * - drone.retire() calls drone.dispose() which removes all event listeners
+   * - Cell is released and optionally removed based on cleanup policy
+   * - Drone is removed from hive's internal maps
    *
    * @param droneId - ID of the drone to retire
    * @param success - Whether the drone completed successfully (used for cleanup policy)
@@ -591,7 +668,8 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
 
     const cellId = this._droneToCell.get(droneId);
     if (!cellId) {
-      // Drone has no associated cell, just remove it
+      // Drone has no associated cell, retire drone and remove it
+      drone.retire();
       this._drones.delete(droneId);
       this.emit("drone:retired", droneId);
       return;
@@ -599,12 +677,16 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
 
     const cell = this._cells.get(cellId);
     if (!cell) {
-      // Cell was already removed, just clean up drone
+      // Cell was already removed, retire drone and clean up
+      drone.retire();
       this._drones.delete(droneId);
       this._droneToCell.delete(droneId);
       this.emit("drone:retired", droneId);
       return;
     }
+
+    // Retire the drone (cleans up listeners and internal state)
+    drone.retire();
 
     // Release the cell
     if (cell.isOccupied() && cell.droneId === droneId) {
@@ -628,7 +710,7 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
       }
     }
 
-    // Remove drone
+    // Remove drone from tracking
     this._drones.delete(droneId);
     this._droneToCell.delete(droneId);
     this.emit("drone:retired", droneId);
@@ -760,5 +842,84 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
       case "on-error":
         return !success;
     }
+  }
+
+  // ===========================================================================
+  // Cleanup Methods
+  // ===========================================================================
+
+  /**
+   * Dispose of the hive and clean up all resources.
+   *
+   * This method performs cleanup of all hive resources:
+   * - Retires all active drones (calls dispose() on each)
+   * - Detaches all cells
+   * - Removes all event listeners
+   *
+   * After disposal, the hive should not be used.
+   * This operation is idempotent - calling multiple times is safe.
+   *
+   * Note: This method does NOT remove the hive from the colony.
+   * If you want to remove the hive completely, use colony.removeHiveV2().
+   *
+   * Cleanup behavior:
+   * - All drones are retired (which calls drone.dispose())
+   * - All cells are detached (which cleans up their execution environments)
+   * - All event listeners are removed
+   * - Internal maps are cleared
+   *
+   * @throws {HiveError} If any cells are occupied by drones
+   *
+   * @example
+   * ```typescript
+   * const hive = colony.createHive({ name: 'my-hive', repositories: [...] });
+   * // ... use hive ...
+   *
+   * // Clean up when done
+   * await hive.dispose();
+   * ```
+   */
+  async dispose(): Promise<void> {
+    // Retire all drones first
+    const droneIds = Array.from(this._drones.keys());
+    for (const droneId of droneIds) {
+      try {
+        await this.retireDrone(droneId);
+      } catch (error) {
+        // Log error but continue with cleanup
+        this.emit(
+          "error",
+          new HiveError(
+            `Failed to retire drone ${droneId} during dispose: ${error instanceof Error ? error.message : String(error)}`,
+            this.id
+          )
+        );
+      }
+    }
+
+    // Detach all cells
+    const cellIds = Array.from(this._cells.keys());
+    for (const cellId of cellIds) {
+      try {
+        await this.removeCell(cellId);
+      } catch (error) {
+        // Log error but continue with cleanup
+        this.emit(
+          "error",
+          new HiveError(
+            `Failed to remove cell ${cellId} during dispose: ${error instanceof Error ? error.message : String(error)}`,
+            this.id
+          )
+        );
+      }
+    }
+
+    // Clear internal maps
+    this._cells.clear();
+    this._drones.clear();
+    this._droneToCell.clear();
+
+    // Remove all event listeners
+    this.removeAllListeners();
   }
 }

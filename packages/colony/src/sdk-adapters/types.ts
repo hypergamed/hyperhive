@@ -8,6 +8,44 @@
 import type { PermissionMode, McpServerConfig } from "../types";
 
 /**
+ * Classification of SDK errors for better error handling.
+ *
+ * This type categorizes errors that may occur during SDK operations,
+ * allowing consumers to implement appropriate retry logic and error handling.
+ *
+ * @example
+ * ```typescript
+ * import { classifySdkError } from '@hyperhive/colony';
+ *
+ * try {
+ *   await drone.buzz("Hello");
+ * } catch (error) {
+ *   const errorType = classifySdkError(error);
+ *   switch (errorType) {
+ *     case 'auth':
+ *       console.error('Authentication failed - check API key');
+ *       break;
+ *     case 'rate_limit':
+ *       console.error('Rate limit exceeded - retry later');
+ *       break;
+ *     case 'network':
+ *       console.error('Network error - check connection');
+ *       break;
+ *     default:
+ *       console.error('Unexpected error:', error);
+ *   }
+ * }
+ * ```
+ */
+export type SdkErrorType =
+  | "auth" // Authentication/API key errors - invalid credentials
+  | "rate_limit" // Rate limiting errors - too many requests
+  | "network" // Network connectivity errors - connection failures
+  | "invalid_request" // Invalid request parameters - malformed input
+  | "server" // Server-side errors - 5xx status codes
+  | "unknown"; // Unknown or unclassified errors
+
+/**
  * Callback for handling interactive tool input.
  * Called when canUseTool is invoked for an interactive tool.
  *

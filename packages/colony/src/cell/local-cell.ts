@@ -2,7 +2,7 @@
  * LocalCell implementation.
  * A simple cell that uses an existing local directory as the execution environment.
  */
-import { access, readFile, writeFile } from "fs/promises";
+import { access, readFile, writeFile, stat } from "fs/promises";
 import { exec } from "child_process";
 import { promisify } from "util";
 import { glob } from "glob";
@@ -107,10 +107,10 @@ export class LocalCell extends BaseCell {
     // Validate timeout parameter
     if (options?.timeout !== undefined) {
       if (options.timeout < 0) {
-        throw new Error("Timeout must be non-negative");
+        throw this.createCellError("Timeout must be non-negative");
       }
       if (options.timeout > 600000) {
-        throw new Error("Timeout exceeds maximum allowed (600000ms)");
+        throw this.createCellError("Timeout exceeds maximum allowed (600000ms)");
       }
     }
 
@@ -161,7 +161,7 @@ export class LocalCell extends BaseCell {
       }
 
       // Other errors (e.g., spawn failure)
-      throw new Error(`Failed to execute command: ${cmd}`, { cause: error });
+      throw this.createCellError(`Failed to execute command: ${cmd}`, error);
     }
   }
 
@@ -175,12 +175,22 @@ export class LocalCell extends BaseCell {
   public async readFile(filePath: string): Promise<string> {
     this.ensureAttached();
 
-    const absolutePath = this.validatePath(filePath);
+    const absolutePath = this.validatePathWithSymlinkCheck(filePath);
 
     try {
+      // Verify it's a regular file (not a directory or device)
+      const fileStats = await stat(absolutePath);
+      if (!fileStats.isFile()) {
+        throw this.createCellError(`Path is not a regular file: ${filePath}`);
+      }
+
       return await readFile(absolutePath, "utf-8");
     } catch (error) {
-      throw new Error(`Failed to read file ${filePath}`, { cause: error });
+      // Re-throw our custom errors as-is
+      if (error instanceof Error && error.message.includes("Path is not a regular file")) {
+        throw error;
+      }
+      throw this.createCellError(`Failed to read file ${filePath}`, error);
     }
   }
 
@@ -194,12 +204,12 @@ export class LocalCell extends BaseCell {
   public async writeFile(filePath: string, content: string): Promise<void> {
     this.ensureAttached();
 
-    const absolutePath = this.validatePath(filePath);
+    const absolutePath = this.validatePathWithSymlinkCheck(filePath);
 
     try {
       await writeFile(absolutePath, content, "utf-8");
     } catch (error) {
-      throw new Error(`Failed to write file ${filePath}`, { cause: error });
+      throw this.createCellError(`Failed to write file ${filePath}`, error);
     }
   }
 
@@ -213,15 +223,17 @@ export class LocalCell extends BaseCell {
   public async listFiles(pattern: string): Promise<string[]> {
     this.ensureAttached();
 
+    // Validate the working directory doesn't escape via symlink
+    // This protects against attacks where the cell's _path itself is a symlink
+    this.validatePathWithSymlinkCheck(".");
+
     try {
       return await glob(pattern, {
         cwd: this._path,
         nodir: true,
       });
     } catch (error) {
-      throw new Error(`Failed to list files with pattern ${pattern}`, {
-        cause: error,
-      });
+      throw this.createCellError(`Failed to list files with pattern ${pattern}`, error);
     }
   }
 

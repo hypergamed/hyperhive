@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import * as path from "path";
+import { realpathSync, existsSync } from "fs";
 import { createTypedEmitter } from "../types";
 import type {
   Cell,
@@ -52,6 +53,7 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
   protected _status: CellStatus = "pending";
   protected _hiveId: string | undefined;
   protected _droneId: string | undefined;
+  protected _lastError: Error | undefined;
 
   /**
    * Creates a new BaseCell instance.
@@ -84,6 +86,14 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
    */
   get droneId(): string | undefined {
     return this._droneId;
+  }
+
+  /**
+   * Last error that occurred during cell operations.
+   * Only set when the cell enters error state.
+   */
+  get lastError(): Error | undefined {
+    return this._lastError;
   }
 
   // =========================================================================
@@ -361,8 +371,26 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
    * @protected
    */
   protected emitError(error: Error): void {
+    this._lastError = error;
     this.setStatus("error");
     this.emit("error", error);
+  }
+
+  /**
+   * Create an error with cell context information.
+   * Wraps the error message with cell ID and includes the original error as cause.
+   *
+   * @param message - Error message describing what went wrong
+   * @param cause - Optional original error or value that caused this error
+   * @returns Error with cell context
+   * @protected
+   */
+  protected createCellError(message: string, cause?: unknown): Error {
+    const error = new Error(`[Cell ${this.id}] ${message}`);
+    if (cause instanceof Error) {
+      error.cause = cause;
+    }
+    return error;
   }
 
   /**
@@ -390,6 +418,67 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
   }
 
   /**
+   * Validate that a file path does not escape the working directory via symlinks.
+   * Resolves symlinks and ensures the real path stays within the working directory.
+   * For non-existent files, validates the parent directory.
+   *
+   * @param filePath - The file path to validate (relative or absolute)
+   * @returns The validated absolute path (not symlink-resolved, but verified safe)
+   * @throws Error if the path attempts to escape the working directory via symlink
+   * @protected
+   */
+  protected validatePathWithSymlinkCheck(filePath: string): string {
+    const workingDir = this.getWorkingDirectory();
+    const absolutePath = path.resolve(workingDir, filePath);
+    const relativePath = path.relative(workingDir, absolutePath);
+
+    // First, do basic path traversal check
+    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+      throw new Error(`Invalid file path: "${filePath}" escapes working directory`);
+    }
+
+    // Resolve working directory symlinks to get the real base path
+    const realWorkingDir = realpathSync(workingDir);
+
+    // Check if the path exists
+    if (existsSync(absolutePath)) {
+      // Resolve symlinks in the path
+      const realPath = realpathSync(absolutePath);
+
+      // Verify the real path is still within the real working directory
+      const realRelativePath = path.relative(realWorkingDir, realPath);
+
+      if (realRelativePath.startsWith("..") || path.isAbsolute(realRelativePath)) {
+        throw new Error(
+          `Invalid file path: "${filePath}" resolves via symlink to location outside working directory`
+        );
+      }
+    } else {
+      // File doesn't exist - validate parent directory
+      let parentPath = path.dirname(absolutePath);
+
+      // Find the nearest existing parent directory
+      while (!existsSync(parentPath) && parentPath !== workingDir) {
+        parentPath = path.dirname(parentPath);
+      }
+
+      // If we found an existing parent, check it doesn't escape via symlink
+      if (existsSync(parentPath)) {
+        const realParentPath = realpathSync(parentPath);
+        const realRelativePath = path.relative(realWorkingDir, realParentPath);
+
+        if (realRelativePath.startsWith("..") || path.isAbsolute(realRelativePath)) {
+          throw new Error(
+            `Invalid file path: "${filePath}" has parent directory that resolves via symlink to location outside working directory`
+          );
+        }
+      }
+    }
+
+    return absolutePath;
+  }
+
+  /**
    * Reset a cell from error state back to pending.
    * Can only reset cells that are in error state and not attached.
    *
@@ -402,6 +491,7 @@ export abstract class BaseCell extends createTypedEmitter<CellEvents>() implemen
     if (this.isAttached()) {
       throw new Error("Cannot reset attached cells");
     }
+    this._lastError = undefined;
     this._status = "pending";
   }
 }

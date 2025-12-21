@@ -236,16 +236,15 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
         });
       }
 
-      // Check if there's already an active operation for this drone
-      if (stateManager.hasActiveOperation(drone.id)) {
+      // Create async operation (atomic check + create)
+      const operation = stateManager.createOperation(drone.id);
+      if (!operation) {
         return reply.code(409).send({
-          error: "Drone already has an active operation",
+          error: "An operation is already in progress for this drone",
           code: ErrorCodes.OPERATION_EXISTS,
         });
       }
 
-      // Create async operation
-      const operation = stateManager.createOperation(drone.id);
       const context = createContext(request, reply);
 
       // Set up event listeners
@@ -350,6 +349,14 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
     `${normalizedPrefix}/:id/tools/:toolCallId/respond`,
     {
       schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            toolCallId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["id", "toolCallId"],
+        },
         body: {
           type: "object",
           required: ["result"],
@@ -412,6 +419,14 @@ function dronePollingPluginImpl(fastify: FastifyInstance, options: PollingPlugin
     `${normalizedPrefix}/:id/tools/:toolCallId/skip`,
     {
       schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+            toolCallId: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["id", "toolCallId"],
+        },
         body: {
           type: "object",
           properties: {

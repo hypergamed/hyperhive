@@ -370,9 +370,9 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         querystring: {
           type: "object",
           properties: {
-            types: { type: "string" },
-            limit: { type: "string" },
-            offset: { type: "string" },
+            types: { type: "string", maxLength: 200 },
+            limit: { type: "string", maxLength: 10 },
+            offset: { type: "string", maxLength: 10 },
           },
         },
       },
@@ -382,7 +382,10 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
       const drone = colony.getDrone(request.params.id);
 
       if (!drone) {
-        return reply.code(404).send({ error: "Drone not found" });
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
       }
 
       const { types, limit, offset } = request.query;
@@ -553,20 +556,34 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
   fastify.post<{
     Params: DroneIdParams;
     Reply: { success: boolean; status: string } | ErrorResponse;
-  }>(`${normalizedPrefix}/:id/interrupt`, async (request, reply) => {
-    const colony = getColony(fastify, decoratorName);
-    const drone = colony.getDrone(request.params.id);
+  }>(
+    `${normalizedPrefix}/:id/interrupt`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          properties: {
+            id: { type: "string", maxLength: 100, pattern: "^[a-zA-Z0-9_-]+$" },
+          },
+          required: ["id"],
+        },
+      },
+    },
+    async (request, reply) => {
+      const colony = getColony(fastify, decoratorName);
+      const drone = colony.getDrone(request.params.id);
 
-    if (!drone) {
-      return reply.code(404).send({
-        error: "Drone not found",
-        code: ErrorCodes.DRONE_NOT_FOUND,
-      });
+      if (!drone) {
+        return reply.code(404).send({
+          error: "Drone not found",
+          code: ErrorCodes.DRONE_NOT_FOUND,
+        });
+      }
+
+      drone.interrupt();
+      return { success: true, status: drone.status };
     }
-
-    drone.interrupt();
-    return { success: true, status: drone.status };
-  });
+  );
 }
 
 /**

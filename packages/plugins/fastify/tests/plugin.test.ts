@@ -38,12 +38,27 @@ describe("hyperhiveCorePlugin", () => {
       expect(colony).toBeInstanceOf(AIColony);
     });
 
-    it("should set API key in environment when provided", async () => {
+    it("should not set API key in environment when provided (deprecated)", async () => {
+      // Track if warning was called
+      let warningMessage: string | undefined;
+      const originalWarn = app.log.warn.bind(app.log);
+      app.log.warn = (msg: string) => {
+        warningMessage = msg;
+        originalWarn(msg);
+      };
+
       await app.register(hyperhiveCorePlugin, {
         apiKey: "test-api-key-123",
       });
 
-      expect(process.env.ANTHROPIC_API_KEY).toBe("test-api-key-123");
+      // API key should NOT be set in environment for security reasons
+      expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
+
+      // Should log a deprecation warning
+      expect(warningMessage).toBe(
+        "apiKey option is deprecated and will be ignored. " +
+          "Set ANTHROPIC_API_KEY environment variable before starting the application instead."
+      );
     });
 
     it("should not modify environment when apiKey is not provided", async () => {
@@ -130,6 +145,77 @@ describe("hyperhiveCorePlugin", () => {
 
       expect(app.hasDecorator("myColony")).toBe(true);
       expect(app.hasDecorator("colony")).toBe(false);
+    });
+
+    // Note: The hasColony type guard already validates instanceof AIColony,
+    // so the additional instanceof check in the plugin implementation serves
+    // as defense-in-depth. However, it's difficult to test this scenario
+    // because TypeScript prevents invalid types at compile time, and runtime
+    // type coercion causes Fastify internals to fail before our validation runs.
+
+    it("should dispose colony on close when plugin-managed", async () => {
+      await app.register(hyperhiveCorePlugin);
+
+      const colony = (app as unknown as { colony: AIColony }).colony;
+      let disposeCalled = false;
+      const originalDispose = colony.dispose.bind(colony);
+      colony.dispose = () => {
+        disposeCalled = true;
+        originalDispose();
+      };
+
+      await app.close();
+
+      expect(disposeCalled).toBe(true);
+    });
+
+    it("should not dispose colony on close when user-provided", async () => {
+      const preBuiltColony = new AIColony();
+      let disposeCalled = false;
+      const originalDispose = preBuiltColony.dispose.bind(preBuiltColony);
+      preBuiltColony.dispose = () => {
+        disposeCalled = true;
+        originalDispose();
+      };
+
+      await app.register(hyperhiveCorePlugin, { colony: preBuiltColony });
+      await app.close();
+
+      expect(disposeCalled).toBe(false);
+    });
+  });
+
+  describe("security validations", () => {
+    it("should reject invalid decorator names", async () => {
+      await expect(
+        app.register(hyperhiveCorePlugin, {
+          decoratorName: "123invalid", // Cannot start with number
+        })
+      ).rejects.toThrow("Invalid decorator name");
+    });
+
+    it("should reject decorator names with special characters", async () => {
+      await expect(
+        app.register(hyperhiveCorePlugin, {
+          decoratorName: "my-colony", // Hyphen is not allowed
+        })
+      ).rejects.toThrow("Invalid decorator name");
+    });
+
+    it("should accept valid decorator names", async () => {
+      await app.register(hyperhiveCorePlugin, {
+        decoratorName: "myColony_123",
+      });
+
+      expect(app.hasDecorator("myColony_123")).toBe(true);
+    });
+
+    it("should accept decorator names with underscore and dollar sign", async () => {
+      await app.register(hyperhiveCorePlugin, {
+        decoratorName: "_$colony",
+      });
+
+      expect(app.hasDecorator("_$colony")).toBe(true);
     });
   });
 });
