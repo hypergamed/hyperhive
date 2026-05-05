@@ -8,9 +8,8 @@ export type {
   TaskQueueInfo,
   TaskQueue,
   TaskQueueEvents,
-  // V2 Architecture
-  QueuedTaskV2,
-  QueuedTaskConfigV2,
+  BackpressureStrategy,
+  QueueHealth,
 } from "./types";
 
 // Classes

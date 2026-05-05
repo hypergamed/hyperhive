@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import * as path from "path";
 import { createTypedEmitter } from "../types";
-import type { HiveConfigV2, CellCleanupPolicy, DroneSpawnConfig, DroneInfo } from "../types";
+import type { HiveConfig, CellCleanupPolicy, DroneSpawnConfig, DroneInfo } from "../types";
 import type { Cell, CellInfo, HiveContext, RepositoryConfig } from "../cell/types";
 import type { TaskQueue, QueuedTask, TaskQueueInfo } from "../queue/types";
 import { HiveError } from "./errors";
@@ -280,7 +280,7 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
    * @param options - Additional options for colony integration
    */
   constructor(
-    config: HiveConfigV2,
+    config: HiveConfig,
     options?: {
       colonyDefaults?: ColonyDefaults;
       historyStore?: HistoryStore;
@@ -347,7 +347,7 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
     this.id = `hive_${crypto.randomUUID()}`;
     this.name = config.name;
     this.repositories = Object.freeze(
-      config.repositories.map((repo) => ({
+      config.repositories.map((repo: HiveConfig["repositories"][number]) => ({
         name: repo.name,
         path: repo.path,
         url: repo.url,
@@ -574,8 +574,7 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
         status: drone.status,
         createdAt: drone.createdAt,
         metadata: drone.metadata,
-        hiveId: drone.hiveId,
-        worktreeId: undefined,
+        hiveId: this.id,
         cellId: drone.cellId,
         prompt: drone.prompt,
       });
@@ -633,8 +632,7 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
       status: drone.status,
       createdAt: drone.createdAt,
       metadata: drone.metadata,
-      hiveId: drone.hiveId,
-      worktreeId: undefined,
+      hiveId: this.id,
       cellId: drone.cellId,
       prompt: drone.prompt,
     }));
@@ -860,7 +858,7 @@ export class Hive extends createTypedEmitter<HiveEvents>() {
    * This operation is idempotent - calling multiple times is safe.
    *
    * Note: This method does NOT remove the hive from the colony.
-   * If you want to remove the hive completely, use colony.removeHiveV2().
+   * If you want to remove the hive completely, use colony.removeHive().
    *
    * Cleanup behavior:
    * - All drones are retired (which calls drone.dispose())

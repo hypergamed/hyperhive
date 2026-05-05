@@ -16,10 +16,7 @@ import type {
   HistoryItemType,
   Hive,
   HiveInfo,
-  WorktreeInfo,
-  WorktreeCleanupPolicy,
   QueuedTask,
-  HiveInfoV2,
   CellInfo,
   CellConfig,
   CellCleanupPolicy,
@@ -42,7 +39,7 @@ interface CorePluginBaseOptions {
  * Options when providing a pre-built AIColony instance.
  *
  * Use this when you need full control over colony configuration,
- * such as custom history stores, worktree managers, or task queues.
+ * such as custom history stores or task queues.
  */
 export interface CorePluginWithColonyOptions extends CorePluginBaseOptions {
   /**
@@ -73,7 +70,7 @@ export interface CorePluginWithConfigOptions
  *
  * 1. **Provide a pre-built colony** - Pass your own AIColony instance via the
  *    `colony` option. This gives you full control over all colony features
- *    including custom history stores, worktree managers, task queues, and hooks.
+ *    including custom history stores, task queues, and hooks.
  *
  * 2. **Let the plugin create the colony** - Pass configuration options directly
  *    and the plugin will create an AIColony internally. This is simpler for
@@ -228,28 +225,14 @@ export interface PluginHooks {
   // Hive lifecycle hooks
 
   /**
-   * Called after a hive is registered.
+   * Called when a hive is created.
    */
-  onHiveRegistered?: (hive: Hive, context: HookContext) => void | Promise<void>;
+  onHiveCreated?: (hive: Hive, context: HookContext) => void | Promise<void>;
 
   /**
    * Called when a hive is removed.
    */
   onHiveRemoved?: (hiveId: string, context: HookContext) => void | Promise<void>;
-
-  /**
-   * Called after a worktree is created.
-   */
-  onWorktreeCreated?: (worktree: WorktreeInfo, context: HookContext) => void | Promise<void>;
-
-  /**
-   * Called when a worktree is removed.
-   */
-  onWorktreeRemoved?: (
-    worktreeId: string,
-    hiveId: string,
-    context: HookContext
-  ) => void | Promise<void>;
 
   // Queue lifecycle hooks
 
@@ -281,16 +264,6 @@ export interface CreateDroneBody {
   tools?: string[];
   permissionMode?: PermissionMode;
   metadata?: Record<string, unknown>;
-  /**
-   * Optional hive ID to associate the drone with.
-   * When provided with worktreeId, the drone will be assigned to the worktree.
-   */
-  hiveId?: string;
-  /**
-   * Optional worktree ID to assign the drone to.
-   * Requires hiveId to be set. The cwd should match the worktree path.
-   */
-  worktreeId?: string;
 }
 
 /**
@@ -479,18 +452,33 @@ export interface ToolCallIdParams {
 // ==================== Hive API Types ====================
 
 /**
- * Request body for registering a hive.
+ * Route params for hive ID.
  */
-export interface RegisterHiveBody {
-  id: string;
-  name?: string;
+export interface HiveIdParams {
+  hiveId: string;
+}
+
+/**
+ * Route params for hive drone routes (hiveId + droneId).
+ */
+export interface HiveDroneIdParams {
+  hiveId: string;
+  droneId: string;
+}
+
+/**
+ * Request body for creating a hive.
+ */
+export interface CreateHiveBody {
+  name: string;
   repositories: {
     name: string;
-    path: string;
+    path?: string;
+    url?: string;
     defaultBranch?: string;
   }[];
   worktreeBaseDir?: string;
-  cleanupPolicy?: WorktreeCleanupPolicy;
+  cleanupPolicy?: CellCleanupPolicy;
   metadata?: Record<string, unknown>;
 }
 
@@ -499,62 +487,15 @@ export interface RegisterHiveBody {
  */
 export type HiveInfoResponse = HiveInfo;
 
-/**
- * Response for worktree info.
- */
-export type WorktreeInfoResponse = WorktreeInfo;
-
-/**
- * Request body for hatching drone in hive.
- */
-export interface HatchInHiveBody {
-  worktreeConfig: {
-    repositoryName: string;
-    branch?: string;
-    newBranch?: string;
-    suffix?: string;
-  };
-  droneConfig?: Omit<CreateDroneBody, "cwd">;
-}
-
-/**
- * Route params for hive ID.
- */
-export interface HiveIdParams {
-  hiveId: string;
-}
-
-/**
- * Route params for worktree ID.
- */
-export interface WorktreeIdParams extends HiveIdParams {
-  worktreeId: string;
-}
-
-/**
- * Request body for creating a worktree.
- */
-export interface CreateWorktreeBody {
-  repositoryName: string;
-  branch?: string;
-  newBranch?: string;
-  suffix?: string;
-}
-
 // ==================== Queue API Types ====================
 
 /**
  * Request body for enqueueing a task.
+ * Uses cellConfig for defining the execution environment.
  */
 export interface EnqueueTaskBody {
   hiveId: string;
-  repositoryName: string;
-  worktreeConfig: {
-    repositoryName: string;
-    branch?: string;
-    newBranch?: string;
-    suffix?: string;
-  };
+  cellConfig: CellConfig;
   droneConfig?: Omit<CreateDroneBody, "cwd">;
   prompt: string;
   priority?: number;
@@ -563,17 +504,12 @@ export interface EnqueueTaskBody {
 
 /**
  * Response for queued task.
+ * Maps to the QueuedTask structure with cellConfig.
  */
 export interface QueuedTaskResponse {
   id: string;
   hiveId: string;
-  repositoryName: string;
-  worktreeConfig: {
-    repositoryName: string;
-    branch?: string;
-    newBranch?: string;
-    suffix?: string;
-  };
+  cellConfig: CellConfig;
   droneConfig: Omit<CreateDroneBody, "cwd">;
   prompt: string;
   priority: number;
@@ -644,45 +580,12 @@ export type ServerMessage =
   | { type: "interrupted" }
   | { type: "pong" };
 
-// ==================== Hive V2 API Types ====================
-
-/**
- * Options for the hive V2 routes plugin.
- */
-export type HiveV2RoutesPluginOptions = RoutePluginOptions;
-
-/**
- * Request body for creating a Hive V2.
- */
-export interface CreateHiveV2Body {
-  name: string;
-  repositories: {
-    name: string;
-    path?: string;
-    url?: string;
-    defaultBranch?: string;
-  }[];
-  worktreeBaseDir?: string;
-  cleanupPolicy?: CellCleanupPolicy;
-  metadata?: Record<string, unknown>;
-}
-
-/**
- * Response for Hive V2 info.
- */
-export type HiveV2InfoResponse = HiveInfoV2;
-
-/**
- * Route params for hive V2 ID.
- */
-export interface HiveV2IdParams {
-  hiveId: string;
-}
+// ==================== Cell API Types ====================
 
 /**
  * Route params for cell ID.
  */
-export interface CellIdParams extends HiveV2IdParams {
+export interface CellIdParams extends HiveIdParams {
   cellId: string;
 }
 
@@ -709,11 +612,4 @@ export interface SpawnDroneBody {
   maxThinkingTokens?: number;
   interactiveTools?: string[];
   inputTimeoutMs?: number;
-}
-
-/**
- * Route params for drone ID in V2 context.
- */
-export interface DroneV2IdParams extends HiveV2IdParams {
-  droneId: string;
 }

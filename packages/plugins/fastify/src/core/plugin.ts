@@ -21,8 +21,8 @@ function hasColony(options: HyperhiveCorePluginOptions): options is CorePluginWi
  *
  * 1. **Bring your own colony** - Create and configure an AIColony instance
  *    yourself, then pass it to the plugin. This gives you full control over
- *    all colony features including custom history stores, worktree managers,
- *    task queues, and lifecycle hooks.
+ *    all colony features including custom history stores, task queues, and
+ *    lifecycle hooks.
  *
  * 2. **Plugin-managed colony** - Pass configuration options and let the
  *    plugin create the colony internally. This is simpler for basic setups.
@@ -83,7 +83,7 @@ async function hyperhiveCorePluginImpl(
     colony = options.colony;
   } else {
     // Build colony from configuration - extract colony-relevant options
-    const { apiKey, defaults, agents, historyStore, worktreeManager, taskQueue } = options;
+    const { apiKey, defaults, agents, historyStore, taskQueue } = options;
 
     // SECURITY: We do NOT mutate process.env["ANTHROPIC_API_KEY"] here.
     // The Claude Agent SDK reads from process.env automatically.
@@ -106,7 +106,6 @@ async function hyperhiveCorePluginImpl(
       ...(defaults !== undefined && { defaults }),
       ...(agents !== undefined && { agents }),
       ...(historyStore !== undefined && { historyStore }),
-      ...(worktreeManager !== undefined && { worktreeManager }),
       ...(taskQueue !== undefined && { taskQueue }),
     });
   }

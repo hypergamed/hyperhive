@@ -52,9 +52,6 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
   readonly id: string;
   readonly cwd: string;
   readonly metadata: Record<string, unknown>;
-  readonly hiveId: string | undefined;
-  /** @deprecated Use cellId instead */
-  readonly worktreeId: string | undefined;
   readonly cellId: string | undefined;
   readonly prompt: string | undefined;
 
@@ -91,9 +88,6 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
     this.id = id;
     this.cwd = config.cwd;
     this.metadata = config.metadata ?? {};
-    this.hiveId = config.hiveId;
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
-    this.worktreeId = config.worktreeId;
     this.cellId = config.cellId;
     this.prompt = config.prompt;
     this._createdAt = new Date();
@@ -124,9 +118,6 @@ export class Drone extends createTypedEmitter<DroneEvents>() {
       ],
       onToolInput: config.onToolInput,
       inputTimeoutMs: config.inputTimeoutMs ?? defaults?.inputTimeoutMs,
-      hiveId: config.hiveId,
-      // eslint-disable-next-line @typescript-eslint/no-deprecated -- v1 backwards compatibility
-      worktreeId: config.worktreeId,
       cellId: config.cellId,
       prompt: config.prompt,
       maxMessages: config.maxMessages ?? defaults?.maxMessages ?? 1000,

@@ -8,7 +8,6 @@ export {
   droneRoutesPlugin,
   dronePollingPlugin,
   hiveRoutesPlugin,
-  hiveV2RoutesPlugin,
   queueRoutesPlugin,
 } from "./routes/index.js";
 
@@ -34,7 +33,6 @@ export type {
   PollingPluginOptions,
   WebSocketPluginOptions,
   HiveRoutesPluginOptions,
-  HiveV2RoutesPluginOptions,
   QueueRoutesPluginOptions,
 } from "./types.js";
 
@@ -71,19 +69,13 @@ export type {
 
 // Hive API types
 export type {
-  RegisterHiveBody,
   HiveInfoResponse,
-  WorktreeInfoResponse,
-  HatchInHiveBody,
   HiveIdParams,
-  CreateHiveV2Body,
-  HiveV2InfoResponse,
-  HiveV2IdParams,
+  CreateHiveBody,
   CellIdParams,
   AddCellBody,
   CellInfoResponse,
   SpawnDroneBody,
-  DroneV2IdParams,
 } from "./types.js";
 
 // Queue API types
@@ -104,7 +96,7 @@ export type { PollingStateConfig } from "./state/index.js";
 // ==================== Colony Re-exports ====================
 
 // Re-export colony classes for convenience
-export { AIColony, Drone } from "@hyperhive/colony";
+export { AIColony, Drone, Hive } from "@hyperhive/colony";
 
 // Re-export colony types for convenience
 export type {
@@ -128,21 +120,10 @@ export type {
   // Info types
   DroneInfo,
 
-  // Hive types (v1)
+  // Hive types
   HiveConfig,
-  Hive,
   HiveInfo,
   HiveRepository,
-  WorktreeConfig,
-  Worktree,
-  WorktreeInfo,
-  WorktreeCleanupPolicy,
-  WorktreeStatus,
-
-  // Hive types (v2)
-  HiveV2,
-  HiveInfoV2,
-  HiveConfigV2,
   CellCleanupPolicy,
   DroneSpawnConfig,
 

@@ -168,37 +168,17 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
               enum: ["default", "acceptEdits", "bypassPermissions", "plan"],
             },
             metadata: { type: "object", additionalProperties: true, maxProperties: 50 },
-            hiveId: { type: "string", pattern: SAFE_ID_PATTERN, maxLength: 100 },
-            worktreeId: { type: "string", pattern: SAFE_ID_PATTERN, maxLength: 100 },
           },
         },
       },
     },
     async (request, reply) => {
       const colony = getColony(fastify, decoratorName);
-      const { cwd, model, systemPrompt, tools, permissionMode, metadata, hiveId, worktreeId } =
-        request.body;
+      const { cwd, model, systemPrompt, tools, permissionMode, metadata } = request.body;
 
       try {
         // Validate cwd path to prevent path traversal attacks
         const validatedCwd = validateCwdPath(cwd);
-
-        // Validate worktree exists if provided
-        if (worktreeId) {
-          const worktree = colony.getWorktree(worktreeId);
-          if (!worktree) {
-            return await reply.code(404).send({
-              error: "Worktree not found",
-              code: ErrorCodes.WORKTREE_NOT_FOUND,
-            });
-          }
-          if (worktree.droneId) {
-            return await reply.code(409).send({
-              error: "Worktree already has a drone assigned",
-              code: ErrorCodes.WORKTREE_IN_USE,
-            });
-          }
-        }
 
         const drone = await colony.hatch({
           cwd: validatedCwd,
@@ -207,14 +187,7 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           tools,
           permissionMode,
           metadata,
-          hiveId,
-          worktreeId,
         });
-
-        // Assign drone to worktree if provided
-        if (worktreeId) {
-          colony.hiveManager.assignDroneToWorktree(drone.id, worktreeId);
-        }
 
         await executeHook(hooks.onDroneHatched, drone, createContext(request, reply));
 
@@ -225,9 +198,6 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
           status: drone.status,
           createdAt: drone.createdAt,
           metadata: drone.metadata,
-          hiveId: drone.hiveId,
-          // eslint-disable-next-line @typescript-eslint/no-deprecated
-          worktreeId: drone.worktreeId,
           cellId: drone.cellId,
           prompt: drone.prompt,
         };
@@ -347,9 +317,6 @@ function droneRoutesPluginImpl(fastify: FastifyInstance, options: DroneRoutesPlu
         status: drone.status,
         createdAt: drone.createdAt,
         metadata: drone.metadata,
-        hiveId: drone.hiveId,
-        // eslint-disable-next-line @typescript-eslint/no-deprecated
-        worktreeId: drone.worktreeId,
         cellId: drone.cellId,
         prompt: drone.prompt,
       };

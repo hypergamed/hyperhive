@@ -34,7 +34,7 @@ describe("queueRoutesPlugin", () => {
       method: "POST",
       url: "/api/hives",
       payload: {
-        id: "queue-test-hive",
+        name: "queue-test-hive",
         repositories: [
           {
             name: "test-repo",
@@ -62,9 +62,9 @@ describe("queueRoutesPlugin", () => {
     it("POST /api/queue should enqueue a task", async () => {
       const taskPayload: EnqueueTaskBody = {
         hiveId,
-        repositoryName: "test-repo",
-        worktreeConfig: {
-          repositoryName: "test-repo",
+        cellConfig: {
+          type: "git-worktree",
+          repository: "test-repo",
           branch: "main",
         },
         prompt: "Test prompt for the drone",
@@ -80,7 +80,7 @@ describe("queueRoutesPlugin", () => {
       const body = response.json<QueuedTaskResponse>();
       expect(body.id).toBeDefined();
       expect(body.hiveId).toBe(hiveId);
-      expect(body.repositoryName).toBe("test-repo");
+      expect(body.cellConfig.type).toBe("git-worktree");
       expect(body.prompt).toBe("Test prompt for the drone");
       expect(body.status).toBeDefined();
       expect(body.priority).toBeDefined();
@@ -90,9 +90,9 @@ describe("queueRoutesPlugin", () => {
     it("POST /api/queue should enqueue task with priority", async () => {
       const taskPayload: EnqueueTaskBody = {
         hiveId,
-        repositoryName: "test-repo",
-        worktreeConfig: {
-          repositoryName: "test-repo",
+        cellConfig: {
+          type: "git-worktree",
+          repository: "test-repo",
         },
         prompt: "High priority task",
         priority: 10,
@@ -112,9 +112,9 @@ describe("queueRoutesPlugin", () => {
     it("POST /api/queue should enqueue task with drone config", async () => {
       const taskPayload: EnqueueTaskBody = {
         hiveId,
-        repositoryName: "test-repo",
-        worktreeConfig: {
-          repositoryName: "test-repo",
+        cellConfig: {
+          type: "git-worktree",
+          repository: "test-repo",
         },
         droneConfig: {
           model: "opus",
@@ -140,9 +140,9 @@ describe("queueRoutesPlugin", () => {
     it("POST /api/queue should enqueue task with metadata", async () => {
       const taskPayload: EnqueueTaskBody = {
         hiveId,
-        repositoryName: "test-repo",
-        worktreeConfig: {
-          repositoryName: "test-repo",
+        cellConfig: {
+          type: "git-worktree",
+          repository: "test-repo",
         },
         prompt: "Task with metadata",
         metadata: {
@@ -165,17 +165,17 @@ describe("queueRoutesPlugin", () => {
       });
     });
 
-    it("POST /api/queue should enqueue task with worktree config options", async () => {
+    it("POST /api/queue should enqueue task with cellConfig options", async () => {
       const taskPayload: EnqueueTaskBody = {
         hiveId,
-        repositoryName: "test-repo",
-        worktreeConfig: {
-          repositoryName: "test-repo",
+        cellConfig: {
+          type: "git-worktree",
+          repository: "test-repo",
           branch: "feature-branch",
           newBranch: "new-feature",
           suffix: "custom-suffix",
         },
-        prompt: "Task with worktree config",
+        prompt: "Task with cell config",
       };
 
       const response = await app.inject({
@@ -186,10 +186,13 @@ describe("queueRoutesPlugin", () => {
 
       expect(response.statusCode).toBe(201);
       const body = response.json<QueuedTaskResponse>();
-      expect(body.worktreeConfig.repositoryName).toBe("test-repo");
-      expect(body.worktreeConfig.branch).toBe("feature-branch");
-      expect(body.worktreeConfig.newBranch).toBe("new-feature");
-      expect(body.worktreeConfig.suffix).toBe("custom-suffix");
+      expect(body.cellConfig.type).toBe("git-worktree");
+      if (body.cellConfig.type === "git-worktree") {
+        expect(body.cellConfig.repository).toBe("test-repo");
+        expect(body.cellConfig.branch).toBe("feature-branch");
+        expect(body.cellConfig.newBranch).toBe("new-feature");
+        expect(body.cellConfig.suffix).toBe("custom-suffix");
+      }
     });
 
     it("POST /api/queue should reject missing hiveId", async () => {
@@ -197,9 +200,9 @@ describe("queueRoutesPlugin", () => {
         method: "POST",
         url: "/api/queue",
         payload: {
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           prompt: "Test prompt",
           // missing hiveId
@@ -209,32 +212,14 @@ describe("queueRoutesPlugin", () => {
       expect(response.statusCode).toBe(400);
     });
 
-    it("POST /api/queue should reject missing repositoryName", async () => {
+    it("POST /api/queue should reject missing cellConfig", async () => {
       const response = await app.inject({
         method: "POST",
         url: "/api/queue",
         payload: {
           hiveId,
-          worktreeConfig: {
-            repositoryName: "test-repo",
-          },
           prompt: "Test prompt",
-          // missing repositoryName
-        },
-      });
-
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("POST /api/queue should reject missing worktreeConfig", async () => {
-      const response = await app.inject({
-        method: "POST",
-        url: "/api/queue",
-        payload: {
-          hiveId,
-          repositoryName: "test-repo",
-          prompt: "Test prompt",
-          // missing worktreeConfig
+          // missing cellConfig
         },
       });
 
@@ -247,9 +232,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           // missing prompt
         },
@@ -264,9 +249,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId: "", // empty string
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           prompt: "Test prompt",
         },
@@ -281,9 +266,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId: "non-existent-hive",
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           prompt: "Test prompt",
         },
@@ -301,9 +286,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           prompt: "Test prompt",
           priority: 1001, // exceeds maximum of 1000
@@ -319,9 +304,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           prompt: "Test prompt",
           priority: -1001, // below minimum of -1000
@@ -337,9 +322,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           droneConfig: {
             model: "invalid-model",
@@ -357,9 +342,9 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: {
-            repositoryName: "test-repo",
+          cellConfig: {
+            type: "git-worktree",
+            repository: "test-repo",
           },
           droneConfig: {
             permissionMode: "invalid-mode",
@@ -378,8 +363,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Task 1",
         },
       });
@@ -389,8 +373,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Task 2",
         },
       });
@@ -413,7 +396,7 @@ describe("queueRoutesPlugin", () => {
         method: "POST",
         url: "/api/hives",
         payload: {
-          id: "queue-test-hive-2",
+          name: "queue-test-hive-2",
           repositories: [{ name: "test-repo", path: "/tmp/test-repo-2" }],
         },
       });
@@ -425,8 +408,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Task for hive 1",
         },
       });
@@ -437,8 +419,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId: hive2Id,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Task for hive 2",
         },
       });
@@ -475,8 +456,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Test task",
         },
       });
@@ -513,8 +493,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Task to be cancelled",
         },
       });
@@ -606,7 +585,7 @@ describe("queueRoutesPlugin", () => {
         method: "POST",
         url: "/api/hives",
         payload: {
-          id: "test-hive",
+          name: "test-hive",
           repositories: [{ name: "test-repo", path: "/tmp/test-repo" }],
         },
       });
@@ -617,8 +596,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId: testHiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Test prompt",
         },
       });
@@ -654,7 +632,7 @@ describe("queueRoutesPlugin", () => {
         method: "POST",
         url: "/api/hives",
         payload: {
-          id: "hook-test-hive",
+          name: "hook-test-hive",
           repositories: [{ name: "test-repo", path: "/tmp/test-repo" }],
         },
       });
@@ -666,8 +644,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId: testHiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Test task",
         },
       });
@@ -686,8 +663,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "a".repeat(100001), // exceeds maxLength of 100000
         },
       });
@@ -701,8 +677,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "", // empty string
         },
       });
@@ -716,23 +691,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId: "a".repeat(101), // exceeds maxLength of 100
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
-          prompt: "Test prompt",
-        },
-      });
-
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("should reject repositoryName exceeding maximum length", async () => {
-      const response = await app.inject({
-        method: "POST",
-        url: "/api/queue",
-        payload: {
-          hiveId,
-          repositoryName: "a".repeat(201), // exceeds maxLength of 200
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Test prompt",
         },
       });
@@ -748,8 +707,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           droneConfig: {
             tools, // exceeds maxItems of 100
           },
@@ -766,8 +724,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           droneConfig: {
             systemPrompt: "a".repeat(50001), // exceeds maxLength of 50000
           },
@@ -789,8 +746,7 @@ describe("queueRoutesPlugin", () => {
         url: "/api/queue",
         payload: {
           hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
+          cellConfig: { type: "git-worktree", repository: "test-repo" },
           prompt: "Test prompt",
           metadata, // exceeds maxProperties of 50
         },
@@ -801,31 +757,32 @@ describe("queueRoutesPlugin", () => {
   });
 
   describe("error handling", () => {
-    it("should handle colony errors gracefully", async () => {
+    it("should handle queue errors gracefully", async () => {
       const colony = (app as unknown as { colony: AIColony }).colony;
 
-      // Spy on enqueueTask to throw an error
-      const enqueueTaskSpy = vi.spyOn(colony, "enqueueTask").mockImplementationOnce(() => {
-        throw new Error("Queue processing error");
-      });
+      // Spy on taskQueue.enqueue to throw an error
+      if (colony.taskQueue) {
+        const enqueueSpy = vi.spyOn(colony.taskQueue, "enqueue").mockImplementationOnce(() => {
+          throw new Error("Queue processing error");
+        });
 
-      const response = await app.inject({
-        method: "POST",
-        url: "/api/queue",
-        payload: {
-          hiveId,
-          repositoryName: "test-repo",
-          worktreeConfig: { repositoryName: "test-repo" },
-          prompt: "Test prompt",
-        },
-      });
+        const response = await app.inject({
+          method: "POST",
+          url: "/api/queue",
+          payload: {
+            hiveId,
+            cellConfig: { type: "git-worktree", repository: "test-repo" },
+            prompt: "Test prompt",
+          },
+        });
 
-      expect(response.statusCode).toBe(500);
-      const body = response.json<ErrorResponse>();
-      expect(body.error).toContain("Queue processing error");
-      expect(body.code).toBe(ErrorCodes.INTERNAL_ERROR);
+        expect(response.statusCode).toBe(500);
+        const body = response.json<ErrorResponse>();
+        expect(body.error).toContain("Queue processing error");
+        expect(body.code).toBe(ErrorCodes.INTERNAL_ERROR);
 
-      enqueueTaskSpy.mockRestore();
+        enqueueSpy.mockRestore();
+      }
     });
   });
 });

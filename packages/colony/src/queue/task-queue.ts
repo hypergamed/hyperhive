@@ -1,4 +1,5 @@
 import { createTypedEmitter } from "../types";
+import type { CellConfig } from "../cell/types";
 import type {
   TaskQueue,
   TaskQueueConfig,
@@ -16,6 +17,22 @@ import type {
  */
 function generateTaskId(): string {
   return `task_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 9)}`;
+}
+
+/**
+ * Extracts the repository name from a CellConfig.
+ * For git-worktree cells, returns the repository name.
+ * For other cell types, throws an error as queuing is only supported for git-worktree cells.
+ *
+ * @param cellConfig - The cell configuration
+ * @returns The repository name
+ * @throws {Error} If cell type doesn't support queuing
+ */
+function getRepositoryNameFromCellConfig(cellConfig: CellConfig): string {
+  if (cellConfig.type === "git-worktree") {
+    return cellConfig.repository;
+  }
+  throw new Error(`Queuing is only supported for git-worktree cells, got: ${cellConfig.type}`);
 }
 
 /**
@@ -71,7 +88,15 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
       return Promise.reject(new Error("Hive ID cannot be empty"));
     }
 
-    if (!config.repositoryName || config.repositoryName.trim().length === 0) {
+    // Extract repository name from cell config
+    let repositoryName: string;
+    try {
+      repositoryName = getRepositoryNameFromCellConfig(config.cellConfig);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    if (!repositoryName || repositoryName.trim().length === 0) {
       return Promise.reject(new Error("Repository name cannot be empty"));
     }
 
@@ -101,10 +126,8 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
 
         // If we found a lower priority task, evict it
         if (lowestPriorityTask && lowestPriorityTask.priority < priority) {
-          const queueKey = createQueueKey(
-            lowestPriorityTask.hiveId,
-            lowestPriorityTask.repositoryName
-          );
+          const evictedRepoName = getRepositoryNameFromCellConfig(lowestPriorityTask.cellConfig);
+          const queueKey = createQueueKey(lowestPriorityTask.hiveId, evictedRepoName);
           const queue = this._queues.get(queueKey);
 
           if (queue) {
@@ -134,9 +157,8 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
     const task: QueuedTask = {
       id: taskId,
       hiveId: config.hiveId,
-      repositoryName: config.repositoryName,
-      worktreeConfig: config.worktreeConfig,
-      droneConfig: config.droneConfig,
+      cellConfig: config.cellConfig,
+      droneConfig: config.droneConfig ?? {},
       prompt: config.prompt,
       priority,
       status: "pending",
@@ -147,7 +169,7 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
     // Validate queue key components (validates hiveId and repositoryName don't contain colons)
     let queueKey: string;
     try {
-      queueKey = createQueueKey(config.hiveId, config.repositoryName);
+      queueKey = createQueueKey(config.hiveId, repositoryName);
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
@@ -262,7 +284,8 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
       return Promise.resolve(false);
     }
 
-    const queueKey = createQueueKey(task.hiveId, task.repositoryName);
+    const repositoryName = getRepositoryNameFromCellConfig(task.cellConfig);
+    const queueKey = createQueueKey(task.hiveId, repositoryName);
     const queue = this._queues.get(queueKey);
 
     if (queue) {
@@ -460,7 +483,8 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
    * Updates a task's status in place.
    */
   private updateTaskStatus(task: QueuedTask, status: QueuedTaskStatus): QueuedTask | undefined {
-    const queueKey = createQueueKey(task.hiveId, task.repositoryName);
+    const repositoryName = getRepositoryNameFromCellConfig(task.cellConfig);
+    const queueKey = createQueueKey(task.hiveId, repositoryName);
     const queue = this._queues.get(queueKey);
 
     if (!queue) {
@@ -487,7 +511,8 @@ export class InMemoryTaskQueue extends createTypedEmitter<TaskQueueEvents>() imp
    * Removes a task from its queue.
    */
   private removeTaskFromQueue(task: QueuedTask): void {
-    const queueKey = createQueueKey(task.hiveId, task.repositoryName);
+    const repositoryName = getRepositoryNameFromCellConfig(task.cellConfig);
+    const queueKey = createQueueKey(task.hiveId, repositoryName);
     const queue = this._queues.get(queueKey);
 
     if (queue) {

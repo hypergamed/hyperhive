@@ -1,5 +1,4 @@
-import type { DroneConfig, DroneSpawnConfig } from "../types";
-import type { WorktreeConfig } from "../hive/types";
+import type { DroneSpawnConfig } from "../types";
 import type { CellConfig } from "../cell/types";
 
 /**
@@ -19,103 +18,6 @@ export type BackpressureStrategy = "reject" | "evict-lowest";
  * Status of a queued task.
  */
 export type QueuedTaskStatus = "pending" | "processing" | "completed" | "cancelled" | "failed";
-
-/**
- * A task waiting in the queue.
- */
-export interface QueuedTask {
-  /**
-   * Unique task ID.
-   */
-  readonly id: string;
-
-  /**
-   * ID of the hive this task is for.
-   */
-  readonly hiveId: string;
-
-  /**
-   * Name of the repository within the hive.
-   */
-  readonly repositoryName: string;
-
-  /**
-   * Worktree configuration for creating the worktree.
-   */
-  readonly worktreeConfig: WorktreeConfig;
-
-  /**
-   * Drone configuration (without cwd, hiveId, worktreeId - those are set automatically).
-   */
-  readonly droneConfig: Omit<DroneConfig, "cwd" | "hiveId" | "worktreeId">;
-
-  /**
-   * The prompt to send to the drone.
-   */
-  readonly prompt: string;
-
-  /**
-   * Task priority (higher = more important).
-   * @default 0
-   */
-  readonly priority: TaskPriority;
-
-  /**
-   * Current status of the task.
-   */
-  readonly status: QueuedTaskStatus;
-
-  /**
-   * When this task was queued.
-   */
-  readonly createdAt: Date;
-
-  /**
-   * Custom metadata for the task.
-   */
-  readonly metadata?: Record<string, unknown>;
-}
-
-/**
- * Configuration for creating a queued task.
- */
-export interface QueuedTaskConfig {
-  /**
-   * ID of the hive this task is for.
-   */
-  hiveId: string;
-
-  /**
-   * Name of the repository within the hive.
-   */
-  repositoryName: string;
-
-  /**
-   * Worktree configuration.
-   */
-  worktreeConfig: WorktreeConfig;
-
-  /**
-   * Drone configuration.
-   */
-  droneConfig: Omit<DroneConfig, "cwd" | "hiveId" | "worktreeId">;
-
-  /**
-   * The prompt to send to the drone.
-   */
-  prompt: string;
-
-  /**
-   * Task priority.
-   * @default 0
-   */
-  priority?: TaskPriority;
-
-  /**
-   * Custom metadata.
-   */
-  metadata?: Record<string, unknown>;
-}
 
 /**
  * Configuration for the task queue.
@@ -338,15 +240,11 @@ export interface TaskQueueEvents {
   [key: string]: unknown[];
 }
 
-// =============================================================================
-// V2 Architecture Types
-// =============================================================================
-
 /**
- * A task waiting in the queue (v2 architecture).
- * Uses CellConfig instead of WorktreeConfig for cell-based execution.
+ * A task waiting in the queue.
+ * Uses CellConfig for cell-based execution.
  */
-export interface QueuedTaskV2 {
+export interface QueuedTask {
   /**
    * Unique task ID.
    */
@@ -395,9 +293,9 @@ export interface QueuedTaskV2 {
 }
 
 /**
- * Configuration for creating a queued task (v2 architecture).
+ * Configuration for creating a queued task.
  */
-export interface QueuedTaskConfigV2 {
+export interface QueuedTaskConfig {
   /**
    * ID of the hive this task is for.
    */

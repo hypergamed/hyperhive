@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { InMemoryTaskQueue } from "../../src/queue";
 import type { QueuedTaskConfig } from "../../src/queue/types";
+import type { CellConfig } from "../../src/cell/types";
 
 describe("InMemoryTaskQueue", () => {
   let queue: InMemoryTaskQueue;
@@ -9,11 +10,16 @@ describe("InMemoryTaskQueue", () => {
     queue = new InMemoryTaskQueue();
   });
 
+  const defaultCellConfig: CellConfig = {
+    type: "git-worktree",
+    repository: "main",
+    branch: "feature-1",
+  };
+
   const createTaskConfig = (overrides?: Partial<QueuedTaskConfig>): QueuedTaskConfig => ({
     hiveId: "test-hive",
-    repositoryName: "main",
-    worktreeConfig: { repositoryName: "main", newBranch: "feature-1" },
-    droneConfig: { model: "sonnet" },
+    cellConfig: defaultCellConfig,
+    droneConfig: {},
     prompt: "Do something",
     ...overrides,
   });
@@ -545,16 +551,41 @@ describe("InMemoryTaskQueue", () => {
 
   describe("debug methods", () => {
     it("getQueueCount should return number of unique queues", async () => {
-      await queue.enqueue(createTaskConfig({ hiveId: "hive-a", repositoryName: "repo-1" }));
-      await queue.enqueue(createTaskConfig({ hiveId: "hive-a", repositoryName: "repo-2" }));
-      await queue.enqueue(createTaskConfig({ hiveId: "hive-b", repositoryName: "repo-1" }));
+      await queue.enqueue(
+        createTaskConfig({
+          hiveId: "hive-a",
+          cellConfig: { type: "git-worktree", repository: "repo-1", branch: "main" },
+        })
+      );
+      await queue.enqueue(
+        createTaskConfig({
+          hiveId: "hive-a",
+          cellConfig: { type: "git-worktree", repository: "repo-2", branch: "main" },
+        })
+      );
+      await queue.enqueue(
+        createTaskConfig({
+          hiveId: "hive-b",
+          cellConfig: { type: "git-worktree", repository: "repo-1", branch: "main" },
+        })
+      );
 
       expect(queue.getQueueCount()).toBe(3);
     });
 
     it("getQueueKeys should return all queue keys", async () => {
-      await queue.enqueue(createTaskConfig({ hiveId: "hive-a", repositoryName: "repo-1" }));
-      await queue.enqueue(createTaskConfig({ hiveId: "hive-b", repositoryName: "repo-2" }));
+      await queue.enqueue(
+        createTaskConfig({
+          hiveId: "hive-a",
+          cellConfig: { type: "git-worktree", repository: "repo-1", branch: "main" },
+        })
+      );
+      await queue.enqueue(
+        createTaskConfig({
+          hiveId: "hive-b",
+          cellConfig: { type: "git-worktree", repository: "repo-2", branch: "main" },
+        })
+      );
 
       const keys = queue.getQueueKeys();
       expect(keys).toContain("hive-a:repo-1");
@@ -885,10 +916,14 @@ describe("InMemoryTaskQueue", () => {
       );
     });
 
-    it("should reject empty repositoryName", async () => {
-      await expect(queue.enqueue(createTaskConfig({ repositoryName: "" }))).rejects.toThrow(
-        "Repository name cannot be empty"
-      );
+    it("should reject empty repository in cellConfig", async () => {
+      await expect(
+        queue.enqueue(
+          createTaskConfig({
+            cellConfig: { type: "git-worktree", repository: "", branch: "main" },
+          })
+        )
+      ).rejects.toThrow("Repository name cannot be empty");
     });
 
     it("should reject priority below -1000", async () => {
@@ -925,9 +960,13 @@ describe("InMemoryTaskQueue", () => {
       );
     });
 
-    it("should reject repositoryName containing colons", async () => {
+    it("should reject repository containing colons in cellConfig", async () => {
       await expect(
-        queue.enqueue(createTaskConfig({ repositoryName: "repo:with:colons" }))
+        queue.enqueue(
+          createTaskConfig({
+            cellConfig: { type: "git-worktree", repository: "repo:with:colons", branch: "main" },
+          })
+        )
       ).rejects.toThrow(/Repository name cannot contain colons/);
     });
   });

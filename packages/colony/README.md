@@ -239,10 +239,10 @@ Central controller for managing hives.
 ```typescript
 class AIColony {
   // Hive management
-  createHive(config: HiveConfigV2): Hive;
-  getHiveV2(hiveId: string): Hive | undefined;
-  listHivesV2(): Hive[];
-  removeHiveV2(hiveId: string): Promise<void>;
+  createHive(config: HiveConfig): Hive;
+  getHive(hiveId: string): Hive | undefined;
+  listHives(): Hive[];
+  removeHive(hiveId: string): Promise<void>;
 
   // Configuration
   getDefaults(): ColonyDefaults | undefined;

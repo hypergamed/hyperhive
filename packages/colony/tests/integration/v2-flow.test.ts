@@ -41,7 +41,7 @@ async function cleanupTempDir(dir: string): Promise<void> {
   }
 }
 
-describe("V2 Architecture Integration Tests", () => {
+describe("Architecture Integration Tests", () => {
   let tempDirs: string[] = [];
 
   beforeEach(() => {
@@ -72,7 +72,7 @@ describe("V2 Architecture Integration Tests", () => {
       // Create colony
       const colony = new AIColony();
       expect(colony).toBeDefined();
-      expect(colony.listHivesV2()).toHaveLength(0);
+      expect(colony.listHives()).toHaveLength(0);
 
       // Create hive
       const tempDir = await createTempDir("lifecycle");
@@ -86,7 +86,7 @@ describe("V2 Architecture Integration Tests", () => {
 
       expect(hive).toBeDefined();
       expect(hive.name).toBe("Test Hive");
-      expect(colony.listHivesV2()).toHaveLength(1);
+      expect(colony.listHives()).toHaveLength(1);
 
       // Add cell
       const cell = new LocalCell({ path: tempDir });
@@ -135,7 +135,7 @@ describe("V2 Architecture Integration Tests", () => {
         repositories: [{ name: "main", path: tempDir2 }],
       });
 
-      expect(colony.listHivesV2()).toHaveLength(2);
+      expect(colony.listHives()).toHaveLength(2);
 
       // Add cells to hive1
       const cell1a = new LocalCell({ path: tempDir1 });
@@ -856,13 +856,13 @@ describe("V2 Architecture Integration Tests", () => {
         repositories: [{ name: "main", path: tempDir }],
       });
 
-      expect(colony.listHivesV2()).toHaveLength(1);
-      expect(colony.getHiveV2(hive.id)).toBe(hive);
+      expect(colony.listHives()).toHaveLength(1);
+      expect(colony.getHive(hive.id)).toBe(hive);
 
-      await colony.removeHiveV2(hive.id);
+      await colony.removeHive(hive.id);
 
-      expect(colony.listHivesV2()).toHaveLength(0);
-      expect(colony.getHiveV2(hive.id)).toBeUndefined();
+      expect(colony.listHives()).toHaveLength(0);
+      expect(colony.getHive(hive.id)).toBeUndefined();
     });
   });
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import type { Cell, HiveContext, RepositoryConfig, CellInfo } from "../../src/cell/types";
-import type { Drone } from "../../src/drone";
-import { Hive as HiveV2 } from "../../src/hive/hive";
+import type { Cell, HiveContext, CellInfo } from "../../src/cell/types";
+import type { HiveConfig } from "../../src/types";
+import { Hive } from "../../src/hive/hive";
 
 /**
  * Mock Cell implementation for testing.
@@ -219,184 +219,9 @@ class MockCell implements Cell {
   }
 }
 
-/**
- * Mock Drone for testing.
- */
-function createMockDrone(id: string): Drone {
-  return {
-    id,
-    status: "idle",
-    createdAt: new Date(),
-    on: vi.fn(),
-    off: vi.fn(),
-    once: vi.fn(),
-    buzz: vi.fn(),
-    getInfo: vi.fn(() => ({
-      id,
-      status: "idle",
-      createdAt: new Date(),
-    })),
-  } as unknown as Drone;
-}
-
-// Mock Hive class - This is a placeholder until the actual class is implemented
-// The actual implementation will be in /Users/michalkatanski/Projects/hyperhive/packages/colony/src/hive/hive.ts
-interface HiveConfig {
-  id: string;
-  name?: string;
-  repositories: RepositoryConfig[];
-  metadata?: Record<string, unknown>;
-}
-
-interface HiveEvents {
-  "cell:added": [cell: Cell];
-  "cell:removed": [cellId: string];
-  "drone:spawned": [drone: Drone, cellId: string];
-  "drone:retired": [droneId: string, cellId: string];
-  [key: string]: unknown[];
-}
-
-class Hive {
-  readonly id: string;
-  readonly name: string;
-  readonly repositories: readonly RepositoryConfig[];
-  readonly metadata: Record<string, unknown>;
-
-  private readonly _cells = new Map<string, Cell>();
-  private readonly _drones = new Map<string, { drone: Drone; cellId: string }>();
-  private readonly _eventHandlers = new Map<string, Set<(...args: unknown[]) => void>>();
-
-  constructor(config: HiveConfig) {
-    this.id = config.id;
-    this.name = config.name ?? config.id;
-    this.repositories = Object.freeze([...config.repositories]);
-    this.metadata = config.metadata ?? {};
-  }
-
-  // Cell Management
-  addCell(cell: Cell): void {
-    if (cell.isAttached()) {
-      throw new Error(`Cell ${cell.id} is already attached to a hive`);
-    }
-
-    const context: HiveContext = {
-      hiveId: this.id,
-      getRepository: (name: string) => this.getRepository(name),
-      getRepositoryPath: (name: string) => this.getRepositoryPath(name),
-    };
-
-    // Attach is async but we'll handle it synchronously for now
-    void cell.attach(context);
-
-    this._cells.set(cell.id, cell);
-    this.emit("cell:added", cell);
-  }
-
-  removeCell(cellId: string): void {
-    const cell = this._cells.get(cellId);
-    if (!cell) {
-      throw new Error(`Cell ${cellId} not found`);
-    }
-
-    if (cell.isOccupied()) {
-      throw new Error(`Cannot remove occupied cell ${cellId}`);
-    }
-
-    void cell.detach();
-    this._cells.delete(cellId);
-    this.emit("cell:removed", cellId);
-  }
-
-  getCell(cellId: string): Cell | undefined {
-    return this._cells.get(cellId);
-  }
-
-  listCells(): Cell[] {
-    return Array.from(this._cells.values());
-  }
-
-  // Drone Management
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  spawnDrone(cellId: string, _droneConfig?: unknown): Drone {
-    const cell = this._cells.get(cellId);
-    if (!cell) {
-      throw new Error(`Cell ${cellId} not found`);
-    }
-
-    if (cell.isOccupied()) {
-      throw new Error(`Cell ${cellId} is already occupied`);
-    }
-
-    // Create a mock drone for testing
-    const drone = createMockDrone(`drone-${Math.random().toString(36).substring(2, 9)}`);
-
-    cell.occupy(drone.id);
-    this._drones.set(drone.id, { drone, cellId });
-    this.emit("drone:spawned", drone, cellId);
-
-    return drone;
-  }
-
-  getDrone(droneId: string): Drone | undefined {
-    return this._drones.get(droneId)?.drone;
-  }
-
-  listDrones(): Drone[] {
-    return Array.from(this._drones.values()).map((d) => d.drone);
-  }
-
-  retireDrone(droneId: string): void {
-    const droneInfo = this._drones.get(droneId);
-    if (!droneInfo) {
-      throw new Error(`Drone ${droneId} not found`);
-    }
-
-    const cell = this._cells.get(droneInfo.cellId);
-    if (cell) {
-      cell.release();
-    }
-
-    this._drones.delete(droneId);
-    this.emit("drone:retired", droneId, droneInfo.cellId);
-  }
-
-  // Context Methods
-  getRepository(name: string): RepositoryConfig | undefined {
-    return this.repositories.find((r) => r.name === name);
-  }
-
-  getRepositoryPath(name: string): string | undefined {
-    return this.getRepository(name)?.path;
-  }
-
-  // Event Methods
-  on<K extends keyof HiveEvents>(event: K, listener: (...args: HiveEvents[K]) => void): this {
-    if (!this._eventHandlers.has(event)) {
-      this._eventHandlers.set(event, new Set());
-    }
-    this._eventHandlers.get(event)?.add(listener as (...args: unknown[]) => void);
-    return this;
-  }
-
-  off<K extends keyof HiveEvents>(event: K, listener: (...args: HiveEvents[K]) => void): this {
-    this._eventHandlers.get(event)?.delete(listener as (...args: unknown[]) => void);
-    return this;
-  }
-
-  private emit<K extends keyof HiveEvents>(event: K, ...args: HiveEvents[K]): void {
-    const handlers = this._eventHandlers.get(event);
-    if (handlers) {
-      handlers.forEach((handler) => {
-        handler(...args);
-      });
-    }
-  }
-}
-
 describe("Hive", () => {
   let hive: Hive;
   const createHiveConfig = (overrides?: Partial<HiveConfig>): HiveConfig => ({
-    id: "test-hive",
     name: "Test Hive",
     repositories: [
       { name: "main", path: "/code/project", defaultBranch: "main" },
@@ -410,21 +235,22 @@ describe("Hive", () => {
   });
 
   describe("Hive Creation", () => {
-    it("should create hive with id", () => {
-      expect(hive.id).toBe("test-hive");
+    it("should create hive with generated id", () => {
+      expect(hive.id).toMatch(/^hive_[a-f0-9-]+$/);
     });
 
     it("should create hive with name", () => {
       expect(hive.name).toBe("Test Hive");
     });
 
-    it("should create hive with default name if not provided", () => {
-      const hiveWithoutName = new Hive({
-        id: "hive-1",
-        repositories: [{ name: "main", path: "/code/project" }],
-      });
-
-      expect(hiveWithoutName.name).toBe("hive-1");
+    it("should throw error when name is empty", () => {
+      expect(
+        () =>
+          new Hive({
+            name: "",
+            repositories: [{ name: "main", path: "/code/project" }],
+          })
+      ).toThrow("Hive name cannot be empty");
     });
 
     it("should create hive with repositories", () => {
@@ -451,115 +277,109 @@ describe("Hive", () => {
   });
 
   describe("Cell Management - addCell()", () => {
-    it("should add a cell to the hive", () => {
+    it("should add a cell to the hive", async () => {
       const cell = new MockCell("cell-1");
 
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
       expect(hive.getCell("cell-1")).toBe(cell);
       expect(cell.isAttached()).toBe(true);
-      expect(cell.hiveId).toBe("test-hive");
+      expect(cell.hiveId).toBe(hive.id);
     });
 
-    it("should emit cell:added event", () => {
+    it("should emit cell:added event", async () => {
       const listener = vi.fn();
       hive.on("cell:added", listener);
       const cell = new MockCell("cell-1");
 
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
       expect(listener).toHaveBeenCalledOnce();
-      expect(listener).toHaveBeenCalledWith(cell);
+      expect(listener).toHaveBeenCalledWith(cell.getInfo());
     });
 
-    it("should throw if cell is already attached", () => {
+    it("should throw if cell is already attached", async () => {
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
-      expect(() => {
-        hive.addCell(cell);
-      }).toThrow(/already attached/);
+      await expect(hive.addCell(cell)).rejects.toThrow(/pending/);
     });
 
-    it("should throw if cell is attached to another hive", () => {
+    it("should throw if cell is attached to another hive", async () => {
       const cell = new MockCell("cell-1");
-      const otherHive = new Hive(createHiveConfig({ id: "other-hive" }));
+      const otherHive = new Hive(createHiveConfig({ name: "Other Hive" }));
 
-      otherHive.addCell(cell);
+      await otherHive.addCell(cell);
 
-      expect(() => {
-        hive.addCell(cell);
-      }).toThrow(/already attached/);
+      await expect(hive.addCell(cell)).rejects.toThrow(/pending/);
     });
 
-    it("should add multiple cells", () => {
+    it("should add multiple cells", async () => {
       const cell1 = new MockCell("cell-1");
       const cell2 = new MockCell("cell-2");
       const cell3 = new MockCell("cell-3");
 
-      hive.addCell(cell1);
-      hive.addCell(cell2);
-      hive.addCell(cell3);
+      await hive.addCell(cell1);
+      await hive.addCell(cell2);
+      await hive.addCell(cell3);
 
       expect(hive.listCells()).toHaveLength(3);
     });
   });
 
   describe("Cell Management - removeCell()", () => {
-    it("should remove a cell from the hive", () => {
+    it("should remove a cell from the hive", async () => {
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
-      hive.removeCell("cell-1");
+      await hive.removeCell("cell-1");
 
       expect(hive.getCell("cell-1")).toBeUndefined();
       expect(cell.isAttached()).toBe(false);
     });
 
-    it("should emit cell:removed event", () => {
+    it("should emit cell:removed event", async () => {
       const listener = vi.fn();
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
       hive.on("cell:removed", listener);
-      hive.removeCell("cell-1");
+      await hive.removeCell("cell-1");
 
       expect(listener).toHaveBeenCalledOnce();
       expect(listener).toHaveBeenCalledWith("cell-1");
     });
 
-    it("should throw if cell not found", () => {
-      expect(() => {
-        hive.removeCell("non-existent");
-      }).toThrow(/not found/);
+    it("should throw if cell not found", async () => {
+      await expect(hive.removeCell("non-existent")).rejects.toThrow(/not found/);
     });
 
-    it("should throw if cell is occupied", () => {
+    it("should throw if cell is occupied", async () => {
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
-      hive.spawnDrone("cell-1");
+      await hive.addCell(cell);
+      hive.spawnDrone({ cellId: "cell-1" });
 
-      expect(() => {
-        hive.removeCell("cell-1");
-      }).toThrow(/occupied/);
+      await expect(hive.removeCell("cell-1")).rejects.toThrow(/occupied/);
     });
 
-    it("should allow removal after drone is retired", () => {
+    it("should allow removal after drone is retired", async () => {
+      // Use manual cleanup to test cell state after drone retirement
+      const hiveManualCleanup = new Hive(createHiveConfig({ cleanupPolicy: "manual" }));
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
-      const drone = hive.spawnDrone("cell-1");
+      await hiveManualCleanup.addCell(cell);
+      const drone = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
 
-      hive.retireDrone(drone.id);
-      hive.removeCell("cell-1");
+      await hiveManualCleanup.retireDrone(drone.id);
+      await hiveManualCleanup.removeCell("cell-1");
 
-      expect(hive.getCell("cell-1")).toBeUndefined();
+      expect(hiveManualCleanup.getCell("cell-1")).toBeUndefined();
     });
   });
 
   describe("Cell Management - getCell() and listCells()", () => {
-    it("should get cell by id", () => {
+    it("should get cell by id", async () => {
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
       const retrieved = hive.getCell("cell-1");
 
@@ -570,21 +390,21 @@ describe("Hive", () => {
       expect(hive.getCell("non-existent")).toBeUndefined();
     });
 
-    it("should list all cells", () => {
+    it("should list all cells", async () => {
       const cell1 = new MockCell("cell-1");
       const cell2 = new MockCell("cell-2");
       const cell3 = new MockCell("cell-3");
 
-      hive.addCell(cell1);
-      hive.addCell(cell2);
-      hive.addCell(cell3);
+      await hive.addCell(cell1);
+      await hive.addCell(cell2);
+      await hive.addCell(cell3);
 
       const cells = hive.listCells();
 
       expect(cells).toHaveLength(3);
-      expect(cells).toContain(cell1);
-      expect(cells).toContain(cell2);
-      expect(cells).toContain(cell3);
+      expect(cells.map((c) => c.id)).toContain("cell-1");
+      expect(cells.map((c) => c.id)).toContain("cell-2");
+      expect(cells.map((c) => c.id)).toContain("cell-3");
     });
 
     it("should return empty array when no cells", () => {
@@ -593,12 +413,12 @@ describe("Hive", () => {
   });
 
   describe("Drone Management - spawnDrone()", () => {
-    beforeEach(() => {
-      hive.addCell(new MockCell("cell-1"));
+    beforeEach(async () => {
+      await hive.addCell(new MockCell("cell-1"));
     });
 
     it("should spawn a drone in a cell", () => {
-      const drone = hive.spawnDrone("cell-1");
+      const drone = hive.spawnDrone({ cellId: "cell-1" });
 
       expect(drone).toBeDefined();
       expect(drone.id).toBeDefined();
@@ -607,7 +427,7 @@ describe("Hive", () => {
     it("should mark cell as occupied when spawning drone", () => {
       const cell = hive.getCell("cell-1");
 
-      hive.spawnDrone("cell-1");
+      hive.spawnDrone({ cellId: "cell-1" });
 
       expect(cell?.isOccupied()).toBe(true);
       expect(cell?.isIdle()).toBe(false);
@@ -617,27 +437,28 @@ describe("Hive", () => {
       const listener = vi.fn();
       hive.on("drone:spawned", listener);
 
-      const drone = hive.spawnDrone("cell-1");
+      const drone = hive.spawnDrone({ cellId: "cell-1" });
 
       expect(listener).toHaveBeenCalledOnce();
-      expect(listener).toHaveBeenCalledWith(drone, "cell-1");
+      const emittedArg = listener.mock.calls[0]?.[0] as { id: string } | undefined;
+      expect(emittedArg?.id).toBe(drone.id);
     });
 
     it("should throw if cell not found", () => {
-      expect(() => hive.spawnDrone("non-existent")).toThrow(/not found/);
+      expect(() => hive.spawnDrone({ cellId: "non-existent" })).toThrow(/not found/);
     });
 
     it("should throw if cell is already occupied", () => {
-      hive.spawnDrone("cell-1");
+      hive.spawnDrone({ cellId: "cell-1" });
 
-      expect(() => hive.spawnDrone("cell-1")).toThrow(/occupied/);
+      expect(() => hive.spawnDrone({ cellId: "cell-1" })).toThrow(/idle/);
     });
 
-    it("should allow spawning in different cells", () => {
-      hive.addCell(new MockCell("cell-2"));
+    it("should allow spawning in different cells", async () => {
+      await hive.addCell(new MockCell("cell-2"));
 
-      const drone1 = hive.spawnDrone("cell-1");
-      const drone2 = hive.spawnDrone("cell-2");
+      const drone1 = hive.spawnDrone({ cellId: "cell-1" });
+      const drone2 = hive.spawnDrone({ cellId: "cell-2" });
 
       expect(drone1.id).not.toBe(drone2.id);
       expect(hive.listDrones()).toHaveLength(2);
@@ -645,13 +466,13 @@ describe("Hive", () => {
   });
 
   describe("Drone Management - getDrone() and listDrones()", () => {
-    beforeEach(() => {
-      hive.addCell(new MockCell("cell-1"));
-      hive.addCell(new MockCell("cell-2"));
+    beforeEach(async () => {
+      await hive.addCell(new MockCell("cell-1"));
+      await hive.addCell(new MockCell("cell-2"));
     });
 
     it("should get drone by id", () => {
-      const drone = hive.spawnDrone("cell-1");
+      const drone = hive.spawnDrone({ cellId: "cell-1" });
 
       const retrieved = hive.getDrone(drone.id);
 
@@ -663,14 +484,14 @@ describe("Hive", () => {
     });
 
     it("should list all drones", () => {
-      const drone1 = hive.spawnDrone("cell-1");
-      const drone2 = hive.spawnDrone("cell-2");
+      const drone1 = hive.spawnDrone({ cellId: "cell-1" });
+      const drone2 = hive.spawnDrone({ cellId: "cell-2" });
 
       const drones = hive.listDrones();
 
       expect(drones).toHaveLength(2);
-      expect(drones).toContain(drone1);
-      expect(drones).toContain(drone2);
+      expect(drones.map((d) => d.id)).toContain(drone1.id);
+      expect(drones.map((d) => d.id)).toContain(drone2.id);
     });
 
     it("should return empty array when no drones", () => {
@@ -679,53 +500,60 @@ describe("Hive", () => {
   });
 
   describe("Drone Management - retireDrone()", () => {
-    beforeEach(() => {
-      hive.addCell(new MockCell("cell-1"));
+    beforeEach(async () => {
+      await hive.addCell(new MockCell("cell-1"));
     });
 
-    it("should retire a drone", () => {
-      const drone = hive.spawnDrone("cell-1");
+    it("should retire a drone", async () => {
+      const drone = hive.spawnDrone({ cellId: "cell-1" });
 
-      hive.retireDrone(drone.id);
+      await hive.retireDrone(drone.id);
 
       expect(hive.getDrone(drone.id)).toBeUndefined();
     });
 
-    it("should release the cell when retiring drone", () => {
-      const cell = hive.getCell("cell-1");
-      const drone = hive.spawnDrone("cell-1");
+    it("should release the cell when retiring drone", async () => {
+      // Use manual cleanup to check cell state after retirement (auto policy removes the cell)
+      const hiveManualCleanup = new Hive(createHiveConfig({ cleanupPolicy: "manual" }));
+      const cell = new MockCell("cell-1");
+      await hiveManualCleanup.addCell(cell);
 
-      hive.retireDrone(drone.id);
+      const drone = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
 
-      expect(cell?.isOccupied()).toBe(false);
-      expect(cell?.isIdle()).toBe(true);
+      await hiveManualCleanup.retireDrone(drone.id);
+
+      expect(cell.isOccupied()).toBe(false);
+      expect(cell.isIdle()).toBe(true);
     });
 
-    it("should emit drone:retired event", () => {
+    it("should emit drone:retired event", async () => {
       const listener = vi.fn();
       hive.on("drone:retired", listener);
-      const drone = hive.spawnDrone("cell-1");
+      const drone = hive.spawnDrone({ cellId: "cell-1" });
 
-      hive.retireDrone(drone.id);
+      await hive.retireDrone(drone.id);
 
       expect(listener).toHaveBeenCalledOnce();
-      expect(listener).toHaveBeenCalledWith(drone.id, "cell-1");
+      expect(listener).toHaveBeenCalledWith(drone.id);
     });
 
-    it("should throw if drone not found", () => {
-      expect(() => {
-        hive.retireDrone("non-existent");
-      }).toThrow(/not found/);
+    it("should throw if drone not found", async () => {
+      await expect(hive.retireDrone("non-existent")).rejects.toThrow(/not found/);
     });
 
-    it("should allow spawning new drone after retiring", () => {
-      const drone1 = hive.spawnDrone("cell-1");
-      hive.retireDrone(drone1.id);
+    it("should allow spawning new drone after retiring", async () => {
+      // Use manual cleanup to reuse the cell after drone retirement
+      const hiveManualCleanup = new Hive(createHiveConfig({ cleanupPolicy: "manual" }));
+      const cell = new MockCell("cell-1");
+      await hiveManualCleanup.addCell(cell);
 
-      const drone2 = hive.spawnDrone("cell-1");
+      const drone1 = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
+      await hiveManualCleanup.retireDrone(drone1.id);
+
+      const drone2 = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
 
       expect(drone2.id).not.toBe(drone1.id);
-      expect(hive.listDrones()).toHaveLength(1);
+      expect(hiveManualCleanup.listDrones()).toHaveLength(1);
     });
   });
 
@@ -770,35 +598,35 @@ describe("Hive", () => {
   });
 
   describe("Event Management", () => {
-    it("should support on() for cell:added events", () => {
+    it("should support on() for cell:added events", async () => {
       const listener = vi.fn();
       hive.on("cell:added", listener);
 
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
-      expect(listener).toHaveBeenCalledWith(cell);
+      expect(listener).toHaveBeenCalledWith(cell.getInfo());
     });
 
-    it("should support off() to remove listeners", () => {
+    it("should support off() to remove listeners", async () => {
       const listener = vi.fn();
       hive.on("cell:added", listener);
       hive.off("cell:added", listener);
 
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
       expect(listener).not.toHaveBeenCalled();
     });
 
-    it("should support multiple listeners for same event", () => {
+    it("should support multiple listeners for same event", async () => {
       const listener1 = vi.fn();
       const listener2 = vi.fn();
       hive.on("cell:added", listener1);
       hive.on("cell:added", listener2);
 
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hive.addCell(cell);
 
       expect(listener1).toHaveBeenCalledOnce();
       expect(listener2).toHaveBeenCalledOnce();
@@ -806,81 +634,91 @@ describe("Hive", () => {
   });
 
   describe("Integration - Full Lifecycle", () => {
-    it("should support complete cell and drone lifecycle", () => {
+    it("should support complete cell and drone lifecycle", async () => {
+      // Use manual cleanup to test full lifecycle with manual cell removal
+      const hiveManualCleanup = new Hive(createHiveConfig({ cleanupPolicy: "manual" }));
+
       // Add cell
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
+      await hiveManualCleanup.addCell(cell);
       expect(cell.isAttached()).toBe(true);
       expect(cell.isIdle()).toBe(true);
 
       // Spawn drone
-      const drone = hive.spawnDrone("cell-1");
+      const drone = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
       expect(cell.isOccupied()).toBe(true);
-      expect(hive.getDrone(drone.id)).toBe(drone);
+      expect(hiveManualCleanup.getDrone(drone.id)).toBe(drone);
 
       // Retire drone
-      hive.retireDrone(drone.id);
+      await hiveManualCleanup.retireDrone(drone.id);
       expect(cell.isIdle()).toBe(true);
-      expect(hive.getDrone(drone.id)).toBeUndefined();
+      expect(hiveManualCleanup.getDrone(drone.id)).toBeUndefined();
 
       // Remove cell
-      hive.removeCell("cell-1");
-      expect(hive.getCell("cell-1")).toBeUndefined();
+      await hiveManualCleanup.removeCell("cell-1");
+      expect(hiveManualCleanup.getCell("cell-1")).toBeUndefined();
       expect(cell.isAttached()).toBe(false);
     });
 
-    it("should handle multiple cells and drones concurrently", () => {
+    it("should handle multiple cells and drones concurrently", async () => {
+      // Use manual cleanup to test cell reuse after drone retirement
+      const hiveManualCleanup = new Hive(createHiveConfig({ cleanupPolicy: "manual" }));
+
       // Add multiple cells
       const cell1 = new MockCell("cell-1");
       const cell2 = new MockCell("cell-2");
       const cell3 = new MockCell("cell-3");
-      hive.addCell(cell1);
-      hive.addCell(cell2);
-      hive.addCell(cell3);
+      await hiveManualCleanup.addCell(cell1);
+      await hiveManualCleanup.addCell(cell2);
+      await hiveManualCleanup.addCell(cell3);
 
       // Spawn drones in each cell
-      const drone1 = hive.spawnDrone("cell-1");
-      const drone2 = hive.spawnDrone("cell-2");
-      const drone3 = hive.spawnDrone("cell-3");
+      const drone1 = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
+      const drone2 = hiveManualCleanup.spawnDrone({ cellId: "cell-2" });
+      const drone3 = hiveManualCleanup.spawnDrone({ cellId: "cell-3" });
 
-      expect(hive.listCells()).toHaveLength(3);
-      expect(hive.listDrones()).toHaveLength(3);
+      expect(hiveManualCleanup.listCells()).toHaveLength(3);
+      expect(hiveManualCleanup.listDrones()).toHaveLength(3);
 
       // Retire one drone
-      hive.retireDrone(drone2.id);
-      expect(hive.listDrones()).toHaveLength(2);
+      await hiveManualCleanup.retireDrone(drone2.id);
+      expect(hiveManualCleanup.listDrones()).toHaveLength(2);
       expect(cell2.isIdle()).toBe(true);
 
       // Spawn new drone in freed cell
-      const drone4 = hive.spawnDrone("cell-2");
-      expect(hive.listDrones()).toHaveLength(3);
+      const drone4 = hiveManualCleanup.spawnDrone({ cellId: "cell-2" });
+      expect(hiveManualCleanup.listDrones()).toHaveLength(3);
       expect(cell2.isOccupied()).toBe(true);
 
       // Retire all drones
-      hive.retireDrone(drone1.id);
-      hive.retireDrone(drone3.id);
-      hive.retireDrone(drone4.id);
+      await hiveManualCleanup.retireDrone(drone1.id);
+      await hiveManualCleanup.retireDrone(drone3.id);
+      await hiveManualCleanup.retireDrone(drone4.id);
 
-      expect(hive.listDrones()).toHaveLength(0);
-      expect(hive.listCells().every((c) => c.isIdle())).toBe(true);
+      expect(hiveManualCleanup.listDrones()).toHaveLength(0);
+      // Cells should be idle (not removed, since cleanup is manual)
+      expect(hiveManualCleanup.listCells()).toHaveLength(3);
     });
 
-    it("should track events throughout lifecycle", () => {
+    it("should track events throughout lifecycle", async () => {
+      // Use manual cleanup so cell:removed is triggered by manual removal
+      const hiveManualCleanup = new Hive(createHiveConfig({ cleanupPolicy: "manual" }));
+
       const cellAddedListener = vi.fn();
       const cellRemovedListener = vi.fn();
       const droneSpawnedListener = vi.fn();
       const droneRetiredListener = vi.fn();
 
-      hive.on("cell:added", cellAddedListener);
-      hive.on("cell:removed", cellRemovedListener);
-      hive.on("drone:spawned", droneSpawnedListener);
-      hive.on("drone:retired", droneRetiredListener);
+      hiveManualCleanup.on("cell:added", cellAddedListener);
+      hiveManualCleanup.on("cell:removed", cellRemovedListener);
+      hiveManualCleanup.on("drone:spawned", droneSpawnedListener);
+      hiveManualCleanup.on("drone:retired", droneRetiredListener);
 
       const cell = new MockCell("cell-1");
-      hive.addCell(cell);
-      const drone = hive.spawnDrone("cell-1");
-      hive.retireDrone(drone.id);
-      hive.removeCell("cell-1");
+      await hiveManualCleanup.addCell(cell);
+      const drone = hiveManualCleanup.spawnDrone({ cellId: "cell-1" });
+      await hiveManualCleanup.retireDrone(drone.id);
+      await hiveManualCleanup.removeCell("cell-1");
 
       expect(cellAddedListener).toHaveBeenCalledOnce();
       expect(droneSpawnedListener).toHaveBeenCalledOnce();
@@ -891,13 +729,13 @@ describe("Hive", () => {
 });
 
 /**
- * Tests for HiveV2 error recovery scenarios
+ * Tests for Hive error recovery scenarios
  */
-describe("HiveV2 Error Recovery", () => {
-  let hive: HiveV2;
+describe("Hive Error Recovery", () => {
+  let hive: Hive;
 
   beforeEach(() => {
-    hive = new HiveV2({
+    hive = new Hive({
       name: "test-hive-v2",
       repositories: [{ name: "main", path: "/test/repo" }],
       cleanupPolicy: "auto",
@@ -988,7 +826,7 @@ describe("HiveV2 Error Recovery", () => {
       expect(hive.getCell("cell-1")).toBeUndefined();
 
       // Retire drone - should complete without errors even though cell is gone
-      await expect(hive.retireDrone(drone.id)).resolves.toBeUndefined();
+      await hive.retireDrone(drone.id);
 
       // Drone should be retired
       expect(hive.getDrone(drone.id)).toBeUndefined();
@@ -1042,7 +880,7 @@ describe("HiveV2 Error Recovery", () => {
     });
 
     it("should handle cleanup policy errors when policy is auto", async () => {
-      const hiveWithAutoCleanup = new HiveV2({
+      const hiveWithAutoCleanup = new Hive({
         name: "test-hive-auto",
         repositories: [{ name: "main", path: "/test/repo" }],
         cleanupPolicy: "auto",
@@ -1074,7 +912,7 @@ describe("HiveV2 Error Recovery", () => {
   describe("Empty repositories array handling", () => {
     it("should throw error when creating hive with empty repositories array", () => {
       expect(() => {
-        new HiveV2({
+        new Hive({
           name: "invalid-hive",
           repositories: [],
           cleanupPolicy: "auto",

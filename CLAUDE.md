@@ -60,9 +60,7 @@ Uses pnpm workspaces with Turborepo for build orchestration. Shared dependencies
 
 ## Architecture
 
-### V2 Architecture (Current)
-
-The v2 architecture introduces a hierarchical structure: Colony → Hive → Cell → Drone
+The architecture uses a hierarchical structure: Colony → Hive → Cell → Drone
 
 ```typescript
 // Create colony (organization/workspace level)
@@ -148,10 +146,6 @@ drone.on("retired", () => {
   /* drone has been retired */
 });
 ```
-
-### V1 APIs (Deprecated)
-
-The v1 APIs (`colony.registerHive()`, `colony.createWorktree()`, `hive.hatch()`) are deprecated. Use v2 architecture with `colony.createHive()`, cell creation, and `hive.spawnDrone()` instead.
 
 ### Testing
 

@@ -17,24 +17,10 @@ import { ErrorCodes, handleError } from "../errors.js";
  * Convert a QueuedTask to response format.
  */
 function mapTaskToResponse(task: QueuedTask): QueuedTaskResponse {
-  const worktreeConfig: QueuedTaskResponse["worktreeConfig"] = {
-    repositoryName: task.worktreeConfig.repositoryName,
-  };
-  if (task.worktreeConfig.branch !== undefined) {
-    worktreeConfig.branch = task.worktreeConfig.branch;
-  }
-  if (task.worktreeConfig.newBranch !== undefined) {
-    worktreeConfig.newBranch = task.worktreeConfig.newBranch;
-  }
-  if (task.worktreeConfig.suffix !== undefined) {
-    worktreeConfig.suffix = task.worktreeConfig.suffix;
-  }
-
   const response: QueuedTaskResponse = {
     id: task.id,
     hiveId: task.hiveId,
-    repositoryName: task.repositoryName,
-    worktreeConfig,
+    cellConfig: task.cellConfig,
     droneConfig: {},
     prompt: task.prompt,
     priority: task.priority,
@@ -86,7 +72,7 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
   // GET / - List queued tasks
   fastify.get<{
     Querystring: ListTasksQuery;
-    Reply: QueuedTaskResponse[];
+    Reply: QueuedTaskResponse[] | ErrorResponse;
   }>(
     normalizedPrefix,
     {
@@ -99,9 +85,17 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const colony = getColony(fastify, decoratorName);
-      const tasks = await colony.getQueuedTasks(request.query.hiveId);
+
+      if (!colony.taskQueue) {
+        return reply.code(404).send({
+          error: "Task queue is not enabled",
+          code: ErrorCodes.QUEUE_DISABLED,
+        });
+      }
+
+      const tasks = await colony.taskQueue.getQueuedTasks(request.query.hiveId);
       return tasks.map(mapTaskToResponse);
     }
   );
@@ -152,18 +146,22 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
       schema: {
         body: {
           type: "object",
-          required: ["hiveId", "repositoryName", "worktreeConfig", "prompt"],
+          required: ["hiveId", "cellConfig", "prompt"],
           properties: {
             hiveId: { type: "string", minLength: 1, maxLength: 100 },
-            repositoryName: { type: "string", minLength: 1, maxLength: 200 },
-            worktreeConfig: {
+            cellConfig: {
               type: "object",
-              required: ["repositoryName"],
+              required: ["type"],
               properties: {
-                repositoryName: { type: "string", minLength: 1, maxLength: 200 },
+                type: {
+                  type: "string",
+                  enum: ["git-worktree", "local", "ssh", "container"],
+                },
+                repository: { type: "string", maxLength: 200 },
                 branch: { type: "string", maxLength: 200 },
                 newBranch: { type: "string", maxLength: 200 },
                 suffix: { type: "string", maxLength: 100 },
+                path: { type: "string", maxLength: 500 },
               },
             },
             droneConfig: {
@@ -207,17 +205,16 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
       }
 
       try {
-        const taskId = await colony.enqueueTask({
+        const taskId = await colony.taskQueue.enqueue({
           hiveId: request.body.hiveId,
-          repositoryName: request.body.repositoryName,
-          worktreeConfig: request.body.worktreeConfig,
+          cellConfig: request.body.cellConfig,
           droneConfig: request.body.droneConfig ?? {},
           prompt: request.body.prompt,
           ...(request.body.priority !== undefined && { priority: request.body.priority }),
           ...(request.body.metadata !== undefined && { metadata: request.body.metadata }),
         });
 
-        const tasks = await colony.getQueuedTasks();
+        const tasks = await colony.taskQueue.getQueuedTasks();
         const task = tasks.find((t) => t.id === taskId);
 
         if (task) {
@@ -241,7 +238,15 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
     Reply: QueuedTaskResponse | ErrorResponse;
   }>(`${normalizedPrefix}/:taskId`, async (request, reply) => {
     const colony = getColony(fastify, decoratorName);
-    const tasks = await colony.getQueuedTasks();
+
+    if (!colony.taskQueue) {
+      return reply.code(404).send({
+        error: "Task queue is not enabled",
+        code: ErrorCodes.QUEUE_DISABLED,
+      });
+    }
+
+    const tasks = await colony.taskQueue.getQueuedTasks();
     const task = tasks.find((t) => t.id === request.params.taskId);
 
     if (!task) {
@@ -260,7 +265,15 @@ function queueRoutesPluginImpl(fastify: FastifyInstance, options: QueueRoutesPlu
     Reply: { success: boolean } | ErrorResponse;
   }>(`${normalizedPrefix}/:taskId`, async (request, reply) => {
     const colony = getColony(fastify, decoratorName);
-    const removed = await colony.cancelQueuedTask(request.params.taskId);
+
+    if (!colony.taskQueue) {
+      return reply.code(404).send({
+        error: "Task queue is not enabled",
+        code: ErrorCodes.QUEUE_DISABLED,
+      });
+    }
+
+    const removed = await colony.taskQueue.remove(request.params.taskId);
 
     if (!removed) {
       return reply.code(404).send({

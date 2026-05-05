@@ -1,8 +1,7 @@
 import { EventEmitter } from "events";
 import type { HistoryStore } from "./history/types";
-import type { WorktreeManager, Hive, WorktreeInfo } from "./hive/types";
-import type { TaskQueue, QueuedTask } from "./queue/types";
 import type { CellInfo, CellConfig } from "./cell/types";
+import type { TaskQueue, QueuedTask } from "./queue/types";
 
 /**
  * Event map type - maps event names to their argument tuples.
@@ -214,12 +213,6 @@ export interface ColonyConfig {
   historyStore?: HistoryStore;
 
   /**
-   * Worktree manager for git worktree operations.
-   * Defaults to DefaultWorktreeManager if not provided.
-   */
-  worktreeManager?: WorktreeManager;
-
-  /**
    * Task queue for managing pending tasks.
    * Defaults to InMemoryTaskQueue if not provided.
    * Set to undefined to disable queuing (fail immediately if repo busy).
@@ -308,20 +301,8 @@ export interface DroneConfig {
   inputTimeoutMs?: number | undefined;
 
   /**
-   * ID of the hive this drone is associated with.
-   * REQUIRED in v2 architecture.
-   */
-  hiveId?: string | undefined;
-
-  /**
-   * ID of the worktree this drone is using.
-   * @deprecated Use cellId instead in v2 architecture.
-   */
-  worktreeId?: string | undefined;
-
-  /**
    * ID of the cell this drone is working in.
-   * REQUIRED in v2 architecture - drones must operate within a cell.
+   * REQUIRED - drones must operate within a cell.
    */
   cellId?: string | undefined;
 
@@ -357,9 +338,6 @@ export interface ResolvedDroneConfig {
   interactiveTools: string[];
   onToolInput: ToolInputHandler | undefined;
   inputTimeoutMs: number | undefined;
-  hiveId: string | undefined;
-  /** @deprecated Use cellId instead */
-  worktreeId: string | undefined;
   cellId: string | undefined;
   prompt: string | undefined;
   maxMessages: number;
@@ -590,18 +568,7 @@ export interface DroneInfo {
   metadata: Record<string, unknown>;
 
   /**
-   * Hive ID if drone was hatched in a hive.
-   */
-  hiveId: string | undefined;
-
-  /**
-   * Worktree ID if drone is using a worktree.
-   * @deprecated Use cellId instead.
-   */
-  worktreeId: string | undefined;
-
-  /**
-   * Cell ID if drone is working in a cell.
+   * Cell ID the drone is working in.
    */
   cellId: string | undefined;
 
@@ -622,9 +589,7 @@ export interface DroneInstance {
   readonly status: DroneStatus;
   readonly createdAt: Date;
   readonly metadata: Record<string, unknown>;
-  readonly hiveId: string | undefined;
-  /** @deprecated Use cellId instead */
-  readonly worktreeId: string | undefined;
+  readonly hiveId?: string | undefined;
   readonly cellId: string | undefined;
   readonly prompt: string | undefined;
 }
@@ -635,15 +600,11 @@ export interface DroneInstance {
 export interface ColonyEvents {
   "drone:hatched": [drone: DroneInstance];
   "drone:retired": [droneId: string];
-  "hive:registered": [hive: Hive];
+  "hive:created": [hiveId: string];
   "hive:removed": [hiveId: string];
-  /** @deprecated Use cell:added instead */
-  "worktree:created": [worktree: WorktreeInfo];
-  /** @deprecated Use cell:removed instead */
-  "worktree:removed": [worktreeId: string, hiveId: string];
-  /** Cell added to a hive (v2) */
+  /** Cell added to a hive */
   "cell:added": [cell: CellInfo, hiveId: string];
-  /** Cell removed from a hive (v2) */
+  /** Cell removed from a hive */
   "cell:removed": [cellId: string, hiveId: string];
   "task:queued": [task: QueuedTask];
   "task:dequeued": [taskId: string, hiveId: string];
@@ -832,9 +793,9 @@ export type CellCleanupPolicy =
   | "on-error"; // Only cleanup if drone failed
 
 /**
- * Configuration for creating a hive in v2 architecture.
+ * Configuration for creating a hive.
  */
-export interface HiveConfigV2 {
+export interface HiveConfig {
   /**
    * Human-readable name for the hive.
    */
@@ -868,9 +829,9 @@ export interface HiveConfigV2 {
 }
 
 /**
- * Configuration for enqueueing a task in v2 architecture.
+ * Configuration for enqueueing a task.
  */
-export interface TaskConfigV2 {
+export interface TaskConfig {
   /**
    * Cell configuration for creating the execution environment.
    */
